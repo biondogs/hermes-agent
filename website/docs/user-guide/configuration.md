@@ -1217,6 +1217,8 @@ Points at a custom OpenAI-compatible endpoint, authenticated with `api_key`. Wit
 | `nous` / `openrouter` / etc. | not set | Force that provider, use its auth |
 | any | set | Use the custom endpoint directly (provider ignored) |
 
+**Summary-model failure fallback (local hotfix t_fe23cd4b).** When a separate compression model fails, Hermes retries the summary ONCE: on `auxiliary.compression.fallback_model` (a bare model name that rides the compression task's own route, so its `reasoning_effort` etc. still apply) when set, otherwise on the main model. A main model listed in `agent.compression_degraded_models` is never used for that retry — the event degrades on the failure-cooldown ladder instead. Every fallback arms a 300s failure cooldown; the single retry is exempt and a successful summary clears it.
+
 ### Stream progress timeout
 
 When the summary streams (compression always streams over chat-completions and Responses routes, e.g. `openai-codex` or a custom OpenAI-compatible endpoint), two timeouts apply, and they are independent:

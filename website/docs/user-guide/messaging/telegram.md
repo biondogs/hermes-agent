@@ -1421,6 +1421,10 @@ The current model and provider are displayed at the top. All navigation happens 
 If you know the exact model name, type `/model <name>` directly to skip the picker. You can also type `/model <name> --global` to persist the change across sessions.
 :::
 
+## Clarify Delivery Receipt (Optional, local)
+
+Set `platforms.telegram.extra.clarify_receipt_path` (e.g. `~/.hermes/state/clarify_receipts.jsonl`) to make the adapter append one JSON line `{ts, clarify_id, chat_id, message}` per successful clarify prompt, where `message` is the Message object Telegram returned from `sendMessage` (server-side text, entities and inline keyboard). The file is created mode `0600`, holds no bot token, and a write failure is logged without failing the send. Unset (the default) writes nothing; when set, the gateway logs `clarify delivery receipt enabled -> <path>` on connect.
+
 ## DNS-over-HTTPS Fallback IPs
 
 In some restricted networks, `api.telegram.org` may resolve to an IP that is unreachable. The Telegram adapter includes a **fallback IP** mechanism that transparently retries connections against alternative IPs while preserving the correct TLS hostname and SNI.

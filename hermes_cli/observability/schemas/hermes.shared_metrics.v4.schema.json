@@ -4711,6 +4711,7 @@
                 "focus_pane",
                 "gui_tour",
                 "image_generate",
+                "kanban_archive",
                 "kanban_attach",
                 "kanban_attach_url",
                 "kanban_attachments",

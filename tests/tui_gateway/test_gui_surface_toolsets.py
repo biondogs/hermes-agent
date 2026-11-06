@@ -86,6 +86,7 @@ class TestResolverPlumbing:
         no_desktop_env.setattr(cc, "coding_selection", lambda **_: ["coding"])
 
         assert server._load_enabled_toolsets("desktop") == [
+            "board_rooms",  # estate carry LOCAL HOTFIX t_dc553be3: message_peer on client surfaces
             "catalog",
             "coding",
             "desktop_ui",

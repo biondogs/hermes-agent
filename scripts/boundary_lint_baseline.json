@@ -1,5 +1,17 @@
 {
   "module_to_core": {
+    "plugins/board-rooms/__init__.py agent.bot_chain.admit_send": 1,
+    "plugins/board-rooms/__init__.py hermes_cli.board_layer.compose": 1,
+    "plugins/board-rooms/__init__.py hermes_cli.board_layer.is_layered_board": 1,
+    "plugins/board-rooms/__init__.py hermes_cli.board_layer.load_board_yaml": 1,
+    "plugins/board-rooms/__init__.py hermes_cli.kanban_db.get_current_board": 1,
+    "plugins/board-rooms/__init__.py hermes_cli.profiles.list_profile_names": 1,
+    "plugins/board-rooms/__init__.py hermes_cli.profiles.profile_exists": 1,
+    "plugins/board-rooms/__init__.py hermes_yaml": 1,
+    "plugins/board-rooms/__init__.py tools.bot_mode_dm._start_delivery": 1,
+    "plugins/board-rooms/__init__.py tools.bot_mode_probe.NO_REPLY_MARKER": 1,
+    "plugins/board-rooms/__init__.py tools.bot_mode_probe._handle": 1,
+    "plugins/board-rooms/__init__.py tools.bot_relay._hermes_cli": 1,
     "plugins/browser/browser_use/provider.py plugins.browser._common.CloudBrowserProvider": 1,
     "plugins/browser/browser_use/provider.py tools.managed_tool_gateway.peek_nous_access_token": 1,
     "plugins/browser/browser_use/provider.py tools.managed_tool_gateway.resolve_managed_tool_gateway": 1,

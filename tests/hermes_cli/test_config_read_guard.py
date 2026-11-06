@@ -51,6 +51,11 @@ ALLOWLIST = {
     # hermes_cli.config is importable; it reads one display key best-effort and
     # defaults to the classic REPL on any error.
     "hermes_cli/main.py",
+    # Estate carry (LOCAL HOTFIX t_1a9ab7cc board-rooms pilot overlay): both read ANOTHER
+    # profile's config.yaml (role/meta-role roster) to compose the board layer — not this
+    # process's behavioral config, so load_config() does not apply. Fail-open reads.
+    "hermes_cli/board_layer.py",
+    "plugins/board-rooms/__init__.py",
 }
 
 # Directories that never count (tests may build fixture configs freely).

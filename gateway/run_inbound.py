@@ -391,6 +391,11 @@ class GatewayInboundMixin(
         _clarify_has_audio = bool(self._pending_event_audio_paths(event))
         _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
 
+        # Busy-path parity: log inbound with reply_to even when it resolves a clarify (lengths/ids only).
+        _log_busy_inbound = getattr(self, "_log_busy_inbound", None)
+        if callable(_log_busy_inbound) and getattr(event, "reply_to_message_id", None):
+            _log_busy_inbound(event)
+
         def _retain(why: str) -> str:
             logger.info(
                 "Gateway retained pending clarify after %s (session=%s, id=%s)",

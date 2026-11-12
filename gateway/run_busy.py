@@ -551,6 +551,37 @@ class GatewayBusySessionMixin:
 
         self._enqueue_fifo(session_key, event, adapter)
 
+    @staticmethod
+    def _busy_reply_prefix(event: MessageEvent) -> str:
+        """Reply-to disambiguation prefix for busy deliveries (steer/redirect/interrupt/clarify).
+
+        Same pointer the idle path builds in ``_prepend_inbound_reply_context`` (``reply_pointer``:
+        cron-delivery framing, internal-markup redaction), so a reply sent mid-turn reaches the
+        agent with the quote it would have carried on an idle session."""
+        reply_text = getattr(event, "reply_to_text", None)
+        reply_id = getattr(event, "reply_to_message_id", None)
+        if not (reply_text and reply_id):
+            return ""
+        from gateway.inbound_reply_context import reply_pointer
+        src = getattr(event, "source", None)
+        replied_to = (src.platform, src.chat_id, reply_id) if src is not None else None
+        own = bool(getattr(event, "reply_to_is_own_message", False))
+        return f"{reply_pointer(str(reply_text), own_message=own, replied_to=replied_to)}\n\n"
+
+    @staticmethod
+    def _log_busy_inbound(event: MessageEvent) -> None:
+        """Idle-path parity for the ``inbound message:`` line (run_turn), which a busy message never
+        reaches. Lengths and hashed ids only at INFO (HX017, #46006)."""
+        from gateway.platforms.helpers import hash_for_log
+        src = getattr(event, "source", None)
+        plat = getattr(getattr(src, "platform", None), "value", "unknown") if src else "unknown"
+        logger.info(
+            "inbound message (busy): platform=%s user=%s chat=%s msg_len=%d reply_to_id=%s reply_to_len=%d",
+            plat, hash_for_log(getattr(src, "user_id", None)), hash_for_log(getattr(src, "chat_id", None)),
+            len(event.text or ""), getattr(event, "reply_to_message_id", None),
+            len(getattr(event, "reply_to_text", None) or ""),
+        )
+
     async def _prepare_busy_steer_text(self, event: MessageEvent) -> str:
         """Steerable text for a busy follow-up, transcribing voice-message media first.
 
@@ -560,11 +591,15 @@ class GatewayBusySessionMixin:
         """
         text = (event.text or "").strip()
         if not self._pending_event_audio_paths(event):
-            return text
-        enriched_text, successful_transcripts = await self._transcribe_and_echo_pending_voice(
-            event, self._delivery_adapter_for(event.source), event.source, text, log_context="Busy-steer"
-        )
-        return (enriched_text or text).strip() if successful_transcripts else text
+            base = text
+        else:
+            enriched_text, successful_transcripts = await self._transcribe_and_echo_pending_voice(
+                event, self._delivery_adapter_for(event.source), event.source, text, log_context="Busy-steer"
+            )
+            base = (enriched_text or text).strip() if successful_transcripts else text
+        prefix = self._busy_reply_prefix(event)
+        # Never a quote alone: an empty base (failed STT, no caption) must still fall back to queue.
+        return f"{prefix}{base}" if prefix and base else base
 
     def _steer_text_with_origin(self, text: str, event: MessageEvent) -> str:
         """Keep event origin in this injection, never in the cached system prompt. In a shared
@@ -762,7 +797,7 @@ class GatewayBusySessionMixin:
             and hasattr(running_agent, "redirect")
         ):
             redirected = self._redirect_active_turn(
-                running_agent, (event.text or "").strip(), session_key, event
+                running_agent, f"{self._busy_reply_prefix(event)}{(event.text or '').strip()}", session_key, event
             )
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
@@ -834,7 +869,11 @@ class GatewayBusySessionMixin:
         """Interrupt mode: abort in-flight tool calls; the agent loop exits at its next check point.
         The event is already queued: a voice note is transcribed by its follow-up turn, not here."""
         try:
-            running_agent.interrupt(self._busy_interrupt_text(event))
+            _interrupt_text = self._busy_interrupt_text(event)
+            prefix = self._busy_reply_prefix(event)
+            if prefix:
+                _interrupt_text = f"{prefix}{_interrupt_text or ''}"
+            running_agent.interrupt(_interrupt_text)
         except Exception:
             pass  # don't let interrupt failure block the ack
 
@@ -939,6 +978,7 @@ class GatewayBusySessionMixin:
             logger.debug("Failed to send busy-ack: %s", e)
 
     async def _handle_active_session_busy_message(self, event: MessageEvent, session_key: str) -> bool:
+        self._log_busy_inbound(event)
         # Gateway wakes have no external user identity. Admit them before auth/drain/approval
         # handling, without merging their text into an already queued human message.
         if event.internal and event.allow_gateway_control:

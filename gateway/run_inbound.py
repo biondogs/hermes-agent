@@ -411,7 +411,9 @@ class GatewayInboundMixin(
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
-        _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
+        # A Telegram reply's quote rides the resolved answer (the agent sees which message it quoted).
+        _text_outcome = _clarify_mod.attempt_text_response(
+            _pending_clarify.clarify_id, _raw_clarify_reply, reply_prefix=self._busy_reply_prefix(event))
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",

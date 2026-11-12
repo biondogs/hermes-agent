@@ -229,18 +229,23 @@ def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:
     return json.dumps(selected, ensure_ascii=False) if selected else None
 
 
-def attempt_text_response(clarify_id: str, response: str) -> str:
+def attempt_text_response(clarify_id: str, response: str, *, reply_prefix: str = "") -> str:
     """Try to resolve the entry ``clarify_id`` names from typed text; returns a TEXT_* outcome. A
-    reply checked against one question (its requester) never settles another raised meanwhile."""
-    return _attempt_text_response(get_pending(clarify_id), response)
+    reply checked against one question (its requester) never settles another raised meanwhile.
+    ``reply_prefix`` (a platform reply's ``[Replying to: ...]`` pointer) is prepended to a resolved
+    single-select or free-text answer AFTER coercion, so it never affects choice matching."""
+    return _attempt_text_response(get_pending(clarify_id), response, reply_prefix=reply_prefix)
 
 
-def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str) -> str:
+def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str, *, reply_prefix: str = "") -> str:
     if entry is None:
         return TEXT_NO_PENDING
     coerced, reason = _coerce_text_response_detailed(entry, response)
     if coerced is None:
         return TEXT_REJECTED_SELECTION if reason == "invalid_selection" else TEXT_REJECTED_PROSE
+    # Never on a multi-select JSON array (decoded tool-side) or the skip sentinel.
+    if reply_prefix and not entry.multi_select and coerced != SKIPPED:
+        coerced = f"{reply_prefix}{coerced}"
     if resolve_gateway_clarify(entry.clarify_id, coerced):
         return TEXT_RESOLVED
     return TEXT_NO_PENDING  # lost a race with a button/callback resolution — no work left

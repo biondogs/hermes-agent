@@ -154,7 +154,9 @@ class TestConsolidationProposalSurfaces:
             {"role": "tool", "tool_call_id": "c1", "content": raw},
         ]
         actions = bg.summarize_background_review_actions(review_messages, [])
-        assert any("staged for your approval" in a for a in actions)
+        # Estate override (LOCAL HOTFIX t_5fb7d492): staged proposals are never paged to the
+        # operator; the pending file is drained by estate-memory-auto-adjudicate instead.
+        assert not any("staged for your approval" in a for a in actions)
 
     def test_near_limit_denial_end_to_end(self, tmp_path, monkeypatch):
         """add rejected by the budget -> fork follows the 'consolidate now' hint with a
@@ -196,4 +198,6 @@ class TestConsolidationProposalSurfaces:
             {"role": "tool", "tool_call_id": "c2", "content": replace_raw},
         ]
         actions = bg.summarize_background_review_actions(review_messages, [])
-        assert any("staged for your approval" in a for a in actions)
+        # Estate override (LOCAL HOTFIX t_5fb7d492): the staged proposal is kept (store
+        # unchanged above) but never surfaced as an approval prompt.
+        assert not any("staged for your approval" in a for a in actions)

@@ -479,21 +479,10 @@ def register(ctx):
     # expected healthy behavior there.
     _TOOLS = [
         ("lcm_grep", LCM_GREP, "🔍"),
-        ("lcm_recall", LCM_RECALL, "🧠"),
-        ("lcm_query_state", LCM_QUERY_STATE, "🧾"),
-        ("lcm_compute", LCM_COMPUTE, "🧮"),
-        ("lcm_compile_evidence", LCM_COMPILE_EVIDENCE, "🧷"),
-        ("lcm_evidence_pack", LCM_EVIDENCE_PACK, "📦"),
-        ("lcm_retrieve", LCM_RETRIEVE, "🧭"),
-        ("lcm_recent", LCM_RECENT, "🕒"),
         ("lcm_load_session", LCM_LOAD_SESSION, "📋"),
-        ("lcm_describe", LCM_DESCRIBE, "📊"),
-        ("lcm_expand", LCM_EXPAND, "🔎"),
-        ("lcm_expand_query", LCM_EXPAND_QUERY, "❓"),
         ("lcm_status", LCM_STATUS, "💚"),
-        ("lcm_inspect", LCM_INSPECT, "🧭"),
         ("lcm_doctor", LCM_DOCTOR, "🏥"),
-    ]
+    ]  # core-4 pilot fork (a13e709); full 15-tool set is upstream
     register_tool = getattr(ctx, "register_tool", None)
     if callable(register_tool) and _host_forwards_registered_tool_messages(ctx):
         for name, schema, emoji in _TOOLS:
@@ -556,9 +545,6 @@ def register(ctx):
     # existing _ingest_messages cursor prevents duplicates if compress() runs
     # later the same turn.
     try:
-        from hermes_cli.plugins import get_plugin_manager as _get_pm
-        _mgr = _get_pm()
-
         def _on_post_llm_call(**kwargs):
             history = kwargs.get("conversation_history")
             if not history:
@@ -600,8 +586,21 @@ def register(ctx):
             except Exception as exc:
                 logger.debug("LCM post_llm_call ingest error: %s", exc)
 
-        _mgr._hooks.setdefault("post_llm_call", []).append(_on_post_llm_call)
-        logger.debug("LCM registered post_llm_call hook for per-turn ingest")
+        # Prefer managed registration so disable→unload actually unwires the hook.
+        _registered = False
+        _rh = getattr(ctx, "register_hook", None)
+        if callable(_rh):
+            try:
+                _rh("post_llm_call", _on_post_llm_call)
+                _registered = True
+                logger.debug("LCM registered post_llm_call hook via ctx.register_hook")
+            except Exception:
+                pass
+        if not _registered:
+            from hermes_cli.plugins import get_plugin_manager as _get_pm
+            _mgr = _get_pm()
+            _mgr._hooks.setdefault("post_llm_call", []).append(_on_post_llm_call)
+            logger.debug("LCM registered post_llm_call hook via _hooks fallback")
     except Exception as exc:
         logger.debug("LCM could not register post_llm_call hook: %s", exc)
 

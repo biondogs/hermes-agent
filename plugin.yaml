@@ -1,22 +1,11 @@
 name: hermes-lcm
 version: 1.0.0-rc.1
-description: "Lossless Context Management — standalone Hermes plugin with a DAG-based context engine that never loses a message"
-author: "Voltropy / Hermes Community"
+description: "Lossless Context Management — standalone Hermes plugin with a DAG-based context engine that never loses a message (estate pilot fork: core-4 tools only — see LCM-PILOT-PREP t_79ef8f06)"
+author: "Voltropy / Hermes Community — estate fork pinned @ a13e709 (v1.0.0-rc.1-3), vendored under G-30"
 provides_tools:
   - lcm_grep
-  - lcm_recall
-  - lcm_query_state
-  - lcm_compute
-  - lcm_compile_evidence
-  - lcm_evidence_pack
-  - lcm_retrieve
-  - lcm_recent
   - lcm_load_session
-  - lcm_describe
-  - lcm_expand
-  - lcm_expand_query
   - lcm_status
-  - lcm_inspect
   - lcm_doctor
 
 # Context-engine schemas are surfaced via register_context_engine on message-blind hosts.

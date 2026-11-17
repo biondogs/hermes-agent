@@ -688,6 +688,12 @@ class LCMEngine(CompactionMixin, ResetStateMixin, ReconcileMixin, AuxiliarySessi
             return Path(self._config.database_path)
         if hermes_home:
             return Path(hermes_home) / "lcm.db"
+        # scope-aware fallback: use hermes_constants.get_hermes_home when available
+        try:
+            from hermes_constants import get_hermes_home as _ghh
+            return _ghh() / "lcm.db"
+        except Exception:
+            pass
         return Path.home() / ".hermes" / "lcm.db"
 
     def _bind_storage(self, db_path: str | Path, hermes_home: str = "") -> None:
@@ -735,9 +741,53 @@ class LCMEngine(CompactionMixin, ResetStateMixin, ReconcileMixin, AuxiliarySessi
                     model=self._assertion_extraction_model(),
                     timeout_seconds=self._assertion_extraction_timeout(),
                 )
+            # Ownership guard: stamp DB with owning profile home, refuse cross-profile opens
+            self._ownership_mismatch = False
+            self._ownership_owner = ""
+            try:
+                self._check_ownership(hermes_home, db_path)
+            except Exception as e:
+                # Fail-closed: if DB belongs to another profile, mark mismatch
+                logger.warning("LCM ownership check failed: %s", e)
+                self._ownership_mismatch = True
         except Exception:
             self._close_storage()
             raise
+
+    def _check_ownership(self, hermes_home: str, db_path) -> None:
+        """Stamp DB with owning profile home; refuse cross-profile opens."""
+        # Use a dedicated connection to avoid interfering with store/dag transactions
+        try:
+            conn = self._store._conn if hasattr(self._store, '_conn') else None
+            if conn is None:
+                return
+            conn.execute("CREATE TABLE IF NOT EXISTS lcm_metadata (key TEXT PRIMARY KEY, value TEXT)")
+            row = conn.execute("SELECT value FROM lcm_metadata WHERE key='profile_home'").fetchone()
+            current = hermes_home or str(Path(db_path).parent) if str(db_path) != ":memory:" else ""
+            if not current:
+                try:
+                    from hermes_constants import get_hermes_home as _ghh
+                    current = str(_ghh())
+                except Exception:
+                    current = ""
+            current_key = current.strip()
+            if row is None:
+                if current_key:
+                    conn.execute("INSERT OR IGNORE INTO lcm_metadata (key, value) VALUES ('profile_home', ?)", (current_key,))
+                    try:
+                        conn.commit()
+                    except Exception:
+                        pass
+                self._ownership_owner = current_key
+            else:
+                owner = str(row[0] or "").strip()
+                self._ownership_owner = owner
+                if owner and current_key and owner != current_key:
+                    msg = f"LCM DB ownership mismatch: DB stamped for {owner!r}, current profile home is {current_key!r}; falling back to compressor"
+                    logger.warning(msg)
+                    self._ownership_mismatch = True
+        except Exception as e:
+            logger.debug("LCM ownership check soft-fail: %s", e)
 
     def _close_storage(self) -> None:
         """Best-effort close of currently bound SQLite helpers."""

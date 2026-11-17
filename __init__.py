@@ -384,14 +384,18 @@ def register(ctx):
 
     config = LCMConfig.from_env()
 
-    # Resolve hermes_home for profile-scoped storage
+    # Resolve hermes_home for profile-scoped storage (scope-aware: gateway multiplex)
     hermes_home = ""
     try:
-        from hermes_cli.config import get_hermes_home
-        hermes_home = str(get_hermes_home())
+        from hermes_constants import get_hermes_home as _ghh
+        hermes_home = str(_ghh())
     except Exception:
-        import os
-        hermes_home = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
+        try:
+            from hermes_cli.config import get_hermes_home
+            hermes_home = str(get_hermes_home())
+        except Exception:
+            import os
+            hermes_home = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
 
     engine = LCMEngine(config=config, hermes_home=hermes_home)
 

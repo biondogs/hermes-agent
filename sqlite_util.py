@@ -79,6 +79,13 @@ def _chmod_sqlite_artifact_at(
         expected = None
     if expected is not None:
         _validate_sqlite_artifact(path, expected)
+        # WAL lock-loss fix: if an existing file already has the desired
+        # 0600 mode, never open()/close() it. On Linux, close() of ANY fd
+        # on a file drops ALL POSIX locks of this process on that file,
+        # including SQLite's live WAL locks. Skipping the open preserves
+        # the lock; permissions are enforced only at creation time.
+        if stat.S_IMODE(expected.st_mode) == 0o600:
+            return True
 
     flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)

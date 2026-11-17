@@ -686,9 +686,21 @@ class LCMEngine(CompactionMixin, ResetStateMixin, ReconcileMixin, AuxiliarySessi
         """Resolve the SQLite path for the active Hermes profile/home."""
         if self._config.database_path:
             return Path(self._config.database_path)
+        # Fail-closed: under multiplexing, no LCM_DATABASE_PATH means no DB (host falls back to compressor)
+        if not self._config.database_path:
+            # Detect multiplexing: scoped getenv returned None for database_path
+            try:
+                from agent.secret_scope import is_multiplex_active as _ima
+                if _ima():
+                    # Multiplex active and no explicit path -> disable LCM for this profile
+                    logger.warning("LCM disabled for profile %r: no LCM_DATABASE_PATH resolvable under multiplexing, falling back to compressor", hermes_home or "(unknown)")
+                    raise RuntimeError(f"LCM disabled: no LCM_DATABASE_PATH for profile {hermes_home!r} under multiplexing")
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
         if hermes_home:
             return Path(hermes_home) / "lcm.db"
-        # scope-aware fallback: use hermes_constants.get_hermes_home when available
         try:
             from hermes_constants import get_hermes_home as _ghh
             return _ghh() / "lcm.db"
@@ -744,50 +756,51 @@ class LCMEngine(CompactionMixin, ResetStateMixin, ReconcileMixin, AuxiliarySessi
             # Ownership guard: stamp DB with owning profile home, refuse cross-profile opens
             self._ownership_mismatch = False
             self._ownership_owner = ""
-            try:
-                self._check_ownership(hermes_home, db_path)
-            except Exception as e:
-                # Fail-closed: if DB belongs to another profile, mark mismatch
-                logger.warning("LCM ownership check failed: %s", e)
-                self._ownership_mismatch = True
+            self._check_ownership(hermes_home, db_path)
         except Exception:
             self._close_storage()
             raise
 
     def _check_ownership(self, hermes_home: str, db_path) -> None:
         """Stamp DB with owning profile home; refuse cross-profile opens."""
-        # Use a dedicated connection to avoid interfering with store/dag transactions
+        # D3: stamp = scope-aware hermes_home only (never Path parent); empty -> get_hermes_home()
+        def _current_home() -> str:
+            cur = (hermes_home or "").strip()
+            if cur:
+                return cur
+            try:
+                from hermes_constants import get_hermes_home as _ghh
+                return str(_ghh()).strip()
+            except Exception:
+                return ""
+        current_key = _current_home()
+        conn = getattr(self._store, '_conn', None) or getattr(self._store, 'connection', None) or getattr(self._store, '_connection', None)
+        # Fallback: try _store.db_path direct connection
+        if conn is None:
+            return
         try:
-            conn = self._store._conn if hasattr(self._store, '_conn') else None
-            if conn is None:
-                return
             conn.execute("CREATE TABLE IF NOT EXISTS lcm_metadata (key TEXT PRIMARY KEY, value TEXT)")
-            row = conn.execute("SELECT value FROM lcm_metadata WHERE key='profile_home'").fetchone()
-            current = hermes_home or str(Path(db_path).parent) if str(db_path) != ":memory:" else ""
-            if not current:
-                try:
-                    from hermes_constants import get_hermes_home as _ghh
-                    current = str(_ghh())
-                except Exception:
-                    current = ""
-            current_key = current.strip()
-            if row is None:
-                if current_key:
-                    conn.execute("INSERT OR IGNORE INTO lcm_metadata (key, value) VALUES ('profile_home', ?)", (current_key,))
-                    try:
-                        conn.commit()
-                    except Exception:
-                        pass
-                self._ownership_owner = current_key
-            else:
-                owner = str(row[0] or "").strip()
-                self._ownership_owner = owner
-                if owner and current_key and owner != current_key:
-                    msg = f"LCM DB ownership mismatch: DB stamped for {owner!r}, current profile home is {current_key!r}; falling back to compressor"
-                    logger.warning(msg)
-                    self._ownership_mismatch = True
         except Exception as e:
-            logger.debug("LCM ownership check soft-fail: %s", e)
+            logger.warning("LCM ownership stamp create failed: %s", e)
+            return
+        row = conn.execute("SELECT value FROM lcm_metadata WHERE key='profile_home'").fetchone()
+        if row is None:
+            if current_key:
+                try:
+                    conn.execute("INSERT OR IGNORE INTO lcm_metadata (key, value) VALUES ('profile_home', ?)", (current_key,))
+                    conn.commit()
+                except Exception as e:
+                    logger.warning("LCM ownership stamp write failed for %r: %s", current_key, e)
+            self._ownership_owner = current_key
+        else:
+            owner = str(row[0] or "").strip()
+            self._ownership_owner = owner
+            if owner and current_key and owner != current_key:
+                msg = f"LCM DB ownership mismatch: DB stamped for {owner!r}, current profile home is {current_key!r}; falling back to compressor"
+                logger.warning(msg)
+                self._ownership_mismatch = True
+                self._close_storage()
+                raise RuntimeError(msg)
 
     def _close_storage(self) -> None:
         """Best-effort close of currently bound SQLite helpers."""
@@ -2027,7 +2040,8 @@ class LCMEngine(CompactionMixin, ResetStateMixin, ReconcileMixin, AuxiliarySessi
 
     def _get_allowed_hermes_base(self) -> Path | None:
         """Get the allowed base directory for hermes_home, or None if not restricted."""
-        env_base = os.environ.get("LCM_HERMES_BASE_DIR")
+        from .config import _scoped_getenv as _sge
+        env_base = _sge("LCM_HERMES_BASE_DIR")
         if env_base:
             return Path(env_base).expanduser().resolve()
         return None  # No restriction when env var not set

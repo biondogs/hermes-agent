@@ -22,8 +22,43 @@ def get_recall_policy() -> str:
     return _get_recall_policy()
 
 
+def _scoped_getenv(name: str) -> str | None:
+    try:
+        from agent.secret_scope import get_secret as _get_secret, is_multiplex_active
+        try:
+            multiplex = is_multiplex_active()
+        except Exception:
+            multiplex = False
+        try:
+            v = _get_secret(name, None)
+            if v is not None:
+                return v
+            if multiplex:
+                return None
+        except Exception:
+            if multiplex:
+                return None
+    except ImportError:
+        pass
+    try:
+        from hermes_cli.config import get_env_value as _gev
+        v = _gev(name)
+        if v is not None:
+            return v
+    except Exception:
+        pass
+    return os.environ.get(name)
+
+def _scoped_hermes_home() -> Path:
+    try:
+        from hermes_constants import get_hermes_home as _ghh
+        return _ghh()
+    except Exception:
+        pass
+    return Path(_scoped_getenv("HERMES_HOME") or Path.home() / ".hermes")
+
 def _env_flag_enabled(name: str, default: bool = False) -> bool:
-    value = os.environ.get(name)
+    value = _scoped_getenv(name)
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
@@ -394,8 +429,7 @@ def register(ctx):
             from hermes_cli.config import get_hermes_home
             hermes_home = str(get_hermes_home())
         except Exception:
-            import os
-            hermes_home = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
+            hermes_home = str(_scoped_hermes_home())
 
     engine = LCMEngine(config=config, hermes_home=hermes_home)
 

@@ -1922,6 +1922,27 @@ DEFAULT_CONFIG = {
         # The block-loop breaker escalates repeat holds INTO triage; that escalation is not a
         # release. Incident: gaudi t_9375396a, 2026-10-29 (3 decomposer misfires overrode the hold).
         "hold_markers": ["OPERATOR HOLD"],
+        # Completion-time follow-through (hermes_cli/kanban_db_successor.py). `gate`: refuse
+        # kanban_complete on a declared successor obligation (body line `SUCCESSOR: required`, or
+        # metadata.successor_spec/downstream_action) until a successor card exists or
+        # metadata.no_successor="<reason>" waives it. `wake`: when an undeclared completion's text
+        # matches `wake_patterns` and nothing was discharged, queue one [SUCCESSOR-WAKE] routing card
+        # (assignee = routers[<board>], else kanban.orchestrator_profile), skipped while fresh work
+        # (created/started within `fresh_window_s`) is queued unless `wake_require_idle_queue` is false.
+        "successor_guard": {
+            "gate": True,
+            "wake": False,
+            "wake_require_idle_queue": True,
+            "fresh_window_s": 21600,
+            "wake_patterns": [
+                r"\bnext (gap|step|card|peel|phase|layer|run)\b",
+                r"\bsuccessor\b",
+                r"\b(must|should|needs? to) be (minted|created|filed|queued|opened)\b",
+                r"\bfollow[- ]?up (card|task|run)\b",
+                r"\brecommend(s|ed|ing)?\b[^.\n]{0,60}\b(run|card|next|rerun)\b",
+            ],
+            "routers": {},
+        },
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

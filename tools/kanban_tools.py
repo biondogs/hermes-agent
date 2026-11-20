@@ -853,6 +853,21 @@ def _handle_complete(args: dict, **kw) -> str:
                 f"in-flight (no state change). Retry kanban_complete with the same "
                 f"summary/metadata and either drop these ids from created_cards, or pass "
                 f"created_cards=[] to skip the card-claim check entirely.")
+        except kb.MissingSuccessorError as succ_err:
+            # Same retry shape: gate runs before the write txn, nothing was mutated.
+            if succ_err.contradiction:
+                fix = (f"metadata.no_successor contradicts {'/'.join(succ_err.keys)}: you named a next step "
+                       f"but created no card. Either kanban_create the successor (parents=[{tid}]) and "
+                       f"pass its id in created_cards, or drop {'/'.join(succ_err.keys)} and keep "
+                       f"metadata.no_successor.")
+            else:
+                fix = (f"Either kanban_create the successor (parents=[{tid}]) and pass its id in "
+                       f"created_cards, or pass metadata.no_successor='<reason, 12+ chars>' if no "
+                       f"successor is needed.")
+            return tool_error(
+                f"kanban_complete blocked: this task declared a successor obligation "
+                f"({succ_err.source}) that nothing discharged. Your task is still in-flight (no state "
+                f"change). {fix}")
         except kb.EmptyCompletionError as empty_err:
             # Same shape as the card gate: nothing was mutated, the audit event
             # already landed; the worker retries with evidence instead of stalling.

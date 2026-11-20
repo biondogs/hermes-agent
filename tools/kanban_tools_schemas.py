@@ -118,7 +118,12 @@ KANBAN_COMPLETE_SCHEMA = _schema(
                 "Free-form dict of structured facts about this "
                 "attempt — {\"changed_files\": [...], \"tests_run\": 12, "
                 "\"findings\": [...]}. Surfaced to downstream "
-                "workers alongside ``summary``."
+                "workers alongside ``summary``. Successor guard: if "
+                "your card body has a ``SUCCESSOR: required`` line (or "
+                "you set ``successor_spec``/``downstream_action``), "
+                "completion needs a successor card in ``created_cards`` "
+                "or ``no_successor`` (string, 12+ chars) giving the "
+                "reason no follow-up card is needed."
         )),
         "result": _prop("string", (
                 "Short result log line (legacy field, maps to "
@@ -406,7 +411,12 @@ KANBAN_CREATE_SCHEMA = _schema(
         "body": _prop("string", (
                 "Opening post: full spec, acceptance criteria, "
                 "links. The assigned worker reads this as part of "
-                "its context."
+                "its context. When this card's outcome decides the "
+                "next card in a chain and that card is not "
+                "pre-created, add an own line ``SUCCESSOR: required`` "
+                "(optionally followed by a hint): the worker then "
+                "cannot complete without creating a successor or "
+                "waiving via ``metadata.no_successor``."
         )),
         "parents": {
             "type": "array",

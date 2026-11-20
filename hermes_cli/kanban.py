@@ -938,6 +938,9 @@ def _cmd_complete(args: argparse.Namespace) -> int:
     metadata, rc = _parse_metadata_flag(raw_meta)
     if rc:
         return rc
+    no_successor = getattr(args, "no_successor", None)
+    if no_successor:
+        metadata = {**(metadata or {}), "no_successor": no_successor}
     fail_msg: dict[str, str] = {}
     with kbc.connect_closing() as conn:
         def op(tid):
@@ -957,6 +960,10 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
                                  f"--force to close its run and complete anyway.")
+                return False
+            except kb.MissingSuccessorError as succ_err:
+                fail_msg[tid] = (f"cannot complete {tid}: {succ_err}. Create the successor card "
+                                 f"(--parent {tid}), or re-run with --no-successor \"<reason>\".")
                 return False
             except kb.EmptyCompletionError as empty_err:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "

@@ -2675,6 +2675,24 @@ class HallucinatedCardsError(ValueError):
         )
 
 
+class MissingSuccessorError(ValueError):
+    """``complete_task`` refused: the card declared a successor obligation
+    (``SUCCESSOR: required`` body line or ``metadata.successor_spec`` /
+    ``downstream_action``) that nothing discharged. ``force`` does not bypass it.
+    A ``ValueError`` so tool error handlers treat it as recoverable."""
+
+    def __init__(self, task_id: str, source: str, keys: list[str], *, contradiction: bool = False):
+        self.task_id = task_id
+        self.source = source
+        self.keys = list(keys)
+        self.contradiction = contradiction
+        detail = (
+            "metadata.no_successor contradicts " + "/".join(keys) + " with no successor card"
+            if contradiction else f"declared via {source}" + (f" ({', '.join(keys)})" if keys else "")
+        )
+        super().__init__(f"completion blocked: {task_id} has an undischarged successor obligation, {detail}")
+
+
 class EmptyCompletionError(ValueError):
     """``complete_task`` refused: no substantive ``result``, ``summary``, or
     stored result. A ``ValueError`` so tool error handlers treat it as
@@ -2742,6 +2760,9 @@ def complete_task(
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
+    A declared successor obligation that nothing discharges raises
+    :class:`MissingSuccessorError` (never bypassed by ``force``); see
+    :mod:`hermes_cli.kanban_db_successor`, which also owns the post-commit wake.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2752,6 +2773,10 @@ def complete_task(
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
+    )
+    from hermes_cli import kanban_db_successor as successor
+    successor.gate_successor(
+        conn, task_id, metadata=metadata, verified_cards=verified_cards, summary=summary, result=result,
     )
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
@@ -2816,7 +2841,12 @@ def complete_task(
             _completed_event_payload(result, event_summary, verified_cards, metadata),
             run_id=run_id,
         )
+        successor.record_waiver(conn, task_id, run_id, metadata)
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
+    successor.maybe_wake_successor(
+        conn, task_id, run_id, summary=summary, result=result, metadata=metadata,
+        verified_cards=verified_cards,
+    )
     # Success wipes the breaker counter (history stays on the event log).
     _clear_failure_counter(conn, task_id)
     recompute_ready(conn)  # separate txn so children see ``done``

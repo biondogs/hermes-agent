@@ -303,6 +303,9 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
+        _arg("--no-successor", metavar="REASON",
+             help="Waive the successor guard: no follow-up card is needed, because REASON "
+                  "(12+ chars). Stored as metadata.no_successor."),
     ], help="Mark one or more tasks done"),
     _cmd("edit", [
         _TASK_ID,

@@ -1922,7 +1922,7 @@ DEFAULT_CONFIG = {
         # The block-loop breaker escalates repeat holds INTO triage; that escalation is not a
         # release. Incident: gaudi t_9375396a, 2026-10-29 (3 decomposer misfires overrode the hold).
         "hold_markers": ["OPERATOR HOLD"],
-        # Completion-time follow-through (hermes_cli/kanban_db_successor.py). `gate`: refuse
+        # Completion-time follow-through (hermes_cli/kanban_db.py). `gate`: refuse
         # kanban_complete on a declared successor obligation (body line `SUCCESSOR: required`, or
         # metadata.successor_spec/downstream_action) until a successor card exists or
         # metadata.no_successor="<reason>" waives it. `wake`: when an undeclared completion's text

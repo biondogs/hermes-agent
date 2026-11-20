@@ -73,7 +73,7 @@ def _wake_on(monkeypatch):
     import hermes_cli.profiles as prof
     orig = prof.profile_exists
     monkeypatch.setattr(prof, "profile_exists", lambda n: True if n in ("coder", "sw-pm", "kanban-orchestrator") else orig(n))
-    monkeypatch.setattr("hermes_cli.kanban_db_successor.guard_config", lambda: {
+    monkeypatch.setattr("hermes_cli.kanban_db._successor_guard_config", lambda: {
         "gate": True,
         "wake": True,
         "wake_require_idle_queue": True,
@@ -216,7 +216,7 @@ def test_3h_wake_suppressed(conn, monkeypatch):
     kb.complete_task(conn, tid2, summary="Next gap fix", metadata={"no_successor": "GREEN: chain ends, no more work needed"})
     # no new wake for tid2 -> count stays 1
     wakes2 = conn.execute("SELECT id FROM tasks WHERE title LIKE '[SUCCESSOR-WAKE]%'").fetchall()
-    assert len(wakes2) == 0 or all(w["id"] != tid2 for w in wakes2)  # waiver suppressed means 0 wakes, but we have prior fresh test isolated per conn fixture
+    assert len(wakes2) == 0
 
 
 # 3i: MTP-P9 replay
@@ -268,3 +268,81 @@ class _Ctx:
         self.conn = conn
     def __enter__(self): return self.conn
     def __exit__(self, *a): return False
+
+
+# F3: tool layer maps the gate refusal to a retry-shaped error, no state change
+def test_tool_layer_missing_successor_is_retry_shaped_error(conn, monkeypatch):
+    from tools import kanban_tools
+    for var in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID"):
+        monkeypatch.delenv(var, raising=False)
+    tid = _create(conn, title="t", body="Do\nSUCCESSOR: required\n")
+    out = json.loads(kanban_tools._handle_complete({"task_id": tid, "summary": "did the thing"}))
+    assert "error" in out
+    assert "successor obligation" in out["error"] and "still in-flight" in out["error"]
+    assert "created_cards" in out["error"] and "no_successor" in out["error"]
+    assert conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()["status"] != "done"
+    assert not _has_event(conn, tid, "completed")
+
+
+def _skip_reasons(conn, tid):
+    return [e.payload.get("reason") for e in _events(conn, tid) if e.kind == "successor_wake_skipped"]
+
+
+# D2: every wake skip is recorded with a reason
+def test_d2_wake_skips_are_recorded(conn, monkeypatch):
+    t0 = _create(conn, title="t0", body="plain")
+    kb.complete_task(conn, t0, summary="Next gap is X")
+    assert _skip_reasons(conn, t0) == ["disabled"]
+
+    _wake_on(monkeypatch)
+    t1 = _create(conn, title="t1", body="plain")
+    kb.complete_task(conn, t1, summary="all finished")
+    assert _skip_reasons(conn, t1) == ["no_pattern"]
+
+    t2 = _create(conn, title="t2", body="plain")
+    kb.complete_task(conn, t2, summary="Next gap fix", metadata={"no_successor": "GREEN: chain ends, nothing more"})
+    assert _skip_reasons(conn, t2) == ["discharged"]
+
+    t3 = _create(conn, title="t3", body="plain")
+    child = _create(conn, title="child", parents=[t3])
+    conn.execute("UPDATE tasks SET status='done' WHERE id=?", (child,))
+    conn.commit()
+    kb.complete_task(conn, t3, summary="Next gap fix", created_cards=[child])
+    assert _skip_reasons(conn, t3) == ["discharged"]
+
+    t4 = _create(conn, title="[SUCCESSOR-WAKE] route it", body="plain")
+    kb.complete_task(conn, t4, summary="Next gap is Y")
+    assert _skip_reasons(conn, t4) == ["recursion_guard"]
+
+    _create(conn, title="fresh", body="fresh work")
+    t5 = _create(conn, title="t5", body="plain")
+    kb.complete_task(conn, t5, summary="Next gap is Z")
+    assert _skip_reasons(conn, t5) == ["fresh_work_queued"]
+    assert not conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
+
+
+# D3: a router naming a dead profile is unroutable, never an orchestrator fallback
+def test_d3_dead_router_does_not_fall_back(conn, monkeypatch):
+    _wake_on(monkeypatch)
+    base = kb._successor_guard_config()
+    monkeypatch.setattr(kb, "_successor_guard_config", lambda: dict(base, routers={"default": "ghost-profile"}))
+    _make_stale_running(conn, hours_ago=48)
+    tid = _create(conn, title="t", body="plain")
+    kb.complete_task(conn, tid, summary="Next gap is X")
+    assert _has_event(conn, tid, "successor_wake_unroutable")
+    assert not conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
+
+
+def test_d3_no_router_entry_falls_back_to_orchestrator(conn, monkeypatch):
+    _wake_on(monkeypatch)
+    base = kb._successor_guard_config()
+    monkeypatch.setattr(kb, "_successor_guard_config", lambda: dict(base, routers={}))
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"kanban": {"orchestrator_profile": "kanban-orchestrator"}},
+    )
+    _make_stale_running(conn, hours_ago=48)
+    tid = _create(conn, title="t", body="plain")
+    kb.complete_task(conn, tid, summary="Next gap is X")
+    row = conn.execute("SELECT assignee FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
+    assert row is not None and row["assignee"] == "kanban-orchestrator"

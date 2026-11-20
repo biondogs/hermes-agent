@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 from toolsets import get_toolset_names
 from utils import unlink_files_older_than
@@ -2738,6 +2739,260 @@ def _claim_is_live(trow) -> bool:
     )
 
 
+# --- successor guard (completion-time follow-through) ---
+#
+# Gate: refuse a completion that declared a successor obligation (body line
+# ``SUCCESSOR: required`` or metadata ``successor_spec`` / ``downstream_action``)
+# without discharging it. Wake: post-commit keyword fallback minting one
+# ``[SUCCESSOR-WAKE]`` routing card. Config: ``kanban.successor_guard``.
+# Design: docs/SUCCESSOR-GUARD-DESIGN-2026-11-19.md section 3-6.
+
+_SUCCESSOR_WAKE_CREATOR = "kanban-successor-guard"
+_SUCCESSOR_WAKE_TITLE_PREFIX = "[SUCCESSOR-WAKE]"
+_BODY_DECLARATION_RE = re.compile(r"^SUCCESSOR:\s*required\b", re.M)
+_DECLARATION_KEYS = ("successor_spec", "downstream_action")
+_WAIVER_MIN_CHARS = 12
+_QUEUED_STATUSES = ("todo", "ready", "running", "triage")
+
+
+def _successor_guard_config() -> dict:
+    """``kanban.successor_guard`` merged over the code defaults."""
+    cfg = dict(DEFAULT_CONFIG["kanban"]["successor_guard"])
+    try:
+        from hermes_cli.config import load_config_readonly
+        user = ((load_config_readonly() or {}).get("kanban") or {}).get("successor_guard")
+    except Exception:
+        user = None
+    if isinstance(user, dict):
+        cfg.update(user)
+    return cfg
+
+
+def _successor_non_empty(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict, set)):
+        return bool(value)
+    return False
+
+
+def _declared_successor_keys(metadata: Any) -> list[str]:
+    if not isinstance(metadata, dict):
+        return []
+    return [k for k in _DECLARATION_KEYS if _successor_non_empty(metadata.get(k))]
+
+
+def _successor_waiver_reason(metadata: Any) -> Optional[str]:
+    """``metadata.no_successor`` when it is a string of >= 12 chars after strip."""
+    if not isinstance(metadata, dict):
+        return None
+    raw = metadata.get("no_successor")
+    if isinstance(raw, str) and len(raw.strip()) >= _WAIVER_MIN_CHARS:
+        return raw.strip()
+    return None
+
+
+def _has_live_child(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when ``task_id`` has at least one non-archived linked child."""
+    return conn.execute(
+        "SELECT 1 FROM task_links l JOIN tasks c ON c.id = l.child_id "
+        "WHERE l.parent_id = ? AND c.status != 'archived' LIMIT 1",
+        (task_id,),
+    ).fetchone() is not None
+
+
+def _successor_discharged(conn: sqlite3.Connection, task_id: str, verified_cards: list[str]) -> bool:
+    return bool(verified_cards) or _has_live_child(conn, task_id)
+
+
+def _gate_successor(
+    conn: sqlite3.Connection, task_id: str, *, metadata: Any, verified_cards: list[str],
+    summary: Optional[str], result: Optional[str],
+) -> None:
+    """Raise :class:`MissingSuccessorError` for an undischarged
+    declaration, after recording ``completion_blocked_missing_successor``. No-op when
+    ``kanban.successor_guard.gate`` is false or nothing was declared."""
+    if not _successor_guard_config().get("gate", True):
+        return
+    row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        return
+    body_declared = bool(_BODY_DECLARATION_RE.search(row["body"] or ""))
+    keys = _declared_successor_keys(metadata)
+    if not (body_declared or keys):
+        return
+    if _successor_discharged(conn, task_id, verified_cards):
+        return
+    waiver = _successor_waiver_reason(metadata)
+    contradiction = bool(waiver and keys)
+    if waiver and not keys:
+        return
+    source = "body" if body_declared else "metadata"
+    with write_txn(conn):
+        _append_event(
+            conn, task_id, "completion_blocked_missing_successor",
+            {
+                "source": source, "keys": keys, "contradiction": contradiction,
+                "summary_preview": _first_line(summary or result, 200) or None,
+            },
+        )
+    raise MissingSuccessorError(task_id, source, keys, contradiction=contradiction)
+
+
+def _record_successor_waiver(
+    conn: sqlite3.Connection, task_id: str, run_id: Optional[int], metadata: Any,
+) -> None:
+    """Inside the completion txn: audit a used ``metadata.no_successor`` waiver."""
+    reason = _successor_waiver_reason(metadata)
+    if reason:
+        _append_event(conn, task_id, "successor_waived", {"reason": reason}, run_id=run_id)
+
+
+# --- wake --------------------------------------------------------------------
+
+
+def _flatten_successor_strings(value: Any, out: list[str], depth: int = 0) -> None:
+    if depth > 6:
+        return
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for v in value.values():
+            _flatten_successor_strings(v, out, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _flatten_successor_strings(v, out, depth + 1)
+
+
+def _successor_completion_text(summary: Optional[str], result: Optional[str], metadata: Any) -> str:
+    parts: list[str] = [p for p in (summary, result) if p]
+    _flatten_successor_strings(metadata, parts)
+    return "\n".join(parts)
+
+
+def _successor_matched_pattern(text: str, patterns: Any) -> Optional[str]:
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    for pattern in patterns or []:
+        try:
+            if re.search(str(pattern), text, re.I):
+                return str(pattern)
+        except re.error:
+            _log.warning("successor_guard: invalid wake pattern %r", pattern)
+    return None
+
+
+def _successor_fresh_queued(conn: sqlite3.Connection, task_id: str, window_s: int, now: int) -> list[str]:
+    """Other queued cards created, or whose current run started, within the window."""
+    cutoff = now - int(window_s)
+    marks = ",".join("?" * len(_QUEUED_STATUSES))
+    rows = conn.execute(
+        f"SELECT t.id FROM tasks t LEFT JOIN task_runs r ON r.id = t.current_run_id "
+        f"WHERE t.id != ? AND t.status IN ({marks}) "
+        f"AND (t.created_at >= ? OR r.started_at >= ?) ORDER BY t.id LIMIT 10",
+        (task_id, *_QUEUED_STATUSES, cutoff, cutoff),
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
+def _successor_wake_assignee(cfg: dict, board: str) -> Optional[str]:
+    """``routers[board]`` when the board has an entry, else ``kanban.orchestrator_profile``;
+    must be a live profile. A router naming a dead profile is unroutable, never a fallback."""
+    from hermes_cli.profiles import profile_exists
+
+    routers = cfg.get("routers") if isinstance(cfg.get("routers"), dict) else {}
+    cand = routers.get(board)
+    if cand is None:
+        from hermes_cli.config import load_config_readonly
+        cand = ((load_config_readonly() or {}).get("kanban") or {}).get("orchestrator_profile")
+    name = str(cand).strip() if cand else ""
+    return name if name and profile_exists(name) else None
+
+
+def _successor_wake_body(task: Any, summary: Optional[str], result: Optional[str], matched: str, metadata: Any) -> str:
+    tid = task["id"]
+    keys = sorted(metadata) if isinstance(metadata, dict) else []
+    return (
+        f"## CONTEXT\n"
+        f"Card {tid} ({task['title']}) was completed without a successor card, but its completion "
+        f"text names a next step.\n"
+        f"- Summary: {(summary or result or '').strip() or '(none)'}\n"
+        f"- Matched pattern: `{matched}`\n"
+        f"- Metadata keys: {', '.join(keys) or '(none)'}\n\n"
+        f"## OBJECTIVE\nRoute the next step named by {tid}.\n\n"
+        f"## ACCEPTANCE\nEither `kanban_create` the successor with the right specialist and "
+        f"`parents=[\"{tid}\"]` and list it in `created_cards`, or close with "
+        f"`metadata.no_successor=\"<reason>\"` if no successor is needed.\n\n"
+        f"## CONSTRAINTS\nYou are a router: route, never implement the work yourself.\n\n"
+        f"## EXPECTED HANDOFF\n`created_cards` with the successor id, or the `no_successor` waiver."
+    )
+
+
+def _successor_wake_event(conn: sqlite3.Connection, task_id: str, run_id: Optional[int], kind: str, payload: dict) -> None:
+    with write_txn(conn):
+        _append_event(conn, task_id, kind, payload, run_id=run_id)
+
+
+def _maybe_wake_successor(
+    conn: sqlite3.Connection, task_id: str, run_id: Optional[int], *,
+    summary: Optional[str], result: Optional[str], metadata: Any, verified_cards: list[str],
+) -> None:
+    """Post-commit keyword fallback; never raises."""
+    try:
+        _maybe_wake_unguarded(conn, task_id, run_id, summary, result, metadata, verified_cards)
+    except Exception as exc:
+        _log.warning("successor_guard wake failed for %s: %s", task_id, exc, exc_info=True)
+        try:
+            _successor_wake_event(conn, task_id, run_id, "successor_wake_skipped",
+                        {"reason": "error", "error": str(exc)[:200]})
+        except Exception:
+            pass
+
+
+def _maybe_wake_unguarded(conn, task_id, run_id, summary, result, metadata, verified_cards) -> None:
+    def skip(reason: str, **extra: Any) -> None:
+        _successor_wake_event(conn, task_id, run_id, "successor_wake_skipped", {"reason": reason, **extra})
+
+    cfg = _successor_guard_config()
+    if not cfg.get("wake", False):
+        return skip("disabled")
+    task = conn.execute(
+        "SELECT id, title, priority, created_by FROM tasks WHERE id = ?", (task_id,)
+    ).fetchone()
+    if task is None:
+        return
+    if task["created_by"] == _SUCCESSOR_WAKE_CREATOR or (task["title"] or "").startswith(_SUCCESSOR_WAKE_TITLE_PREFIX):
+        return skip("recursion_guard")
+    matched = _successor_matched_pattern(_successor_completion_text(summary, result, metadata), cfg.get("wake_patterns"))
+    if matched is None:
+        return skip("no_pattern")
+    if _successor_waiver_reason(metadata):
+        return skip("discharged", via="waiver")
+    if _successor_discharged(conn, task_id, verified_cards):
+        return skip("discharged", via="successor")
+    key = f"successor-wake:{task_id}"
+    if conn.execute(
+        "SELECT 1 FROM tasks WHERE idempotency_key = ? AND status != 'archived' LIMIT 1", (key,)
+    ).fetchone():
+        return skip("already_woken", matched=matched)
+    if cfg.get("wake_require_idle_queue", True):
+        queued = _successor_fresh_queued(conn, task_id, int(cfg.get("fresh_window_s", 21600)), int(time.time()))
+        if queued:
+            return skip("fresh_work_queued", queued=queued, matched=matched)
+    board = get_current_board()
+    assignee = _successor_wake_assignee(cfg, board)
+    if assignee is None:
+        _successor_wake_event(conn, task_id, run_id, "successor_wake_unroutable", {"board": board, "matched": matched})
+        return
+    wake_id = create_task(
+        conn, title=f"{_SUCCESSOR_WAKE_TITLE_PREFIX} {(task['title'] or '')[:80]}",
+        body=_successor_wake_body(task, summary, result, matched, metadata),
+        assignee=assignee, created_by=_SUCCESSOR_WAKE_CREATOR, priority=task["priority"] or 0,
+        parents=[task_id], idempotency_key=key,
+    )
+    _successor_wake_event(conn, task_id, run_id, "successor_wake_fired", {"wake_task": wake_id, "matched": matched})
+
+
 def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: Optional[str] = None,
     summary: Optional[str] = None, metadata: Optional[dict] = None,
@@ -2761,8 +3016,8 @@ def complete_task(
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
     A declared successor obligation that nothing discharges raises
-    :class:`MissingSuccessorError` (never bypassed by ``force``); see
-    :mod:`hermes_cli.kanban_db_successor`, which also owns the post-commit wake.
+    :class:`MissingSuccessorError` (never bypassed by ``force``); the post-commit
+    wake is :func:`_maybe_wake_successor`.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2774,8 +3029,7 @@ def complete_task(
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
-    from hermes_cli import kanban_db_successor as successor
-    successor.gate_successor(
+    _gate_successor(
         conn, task_id, metadata=metadata, verified_cards=verified_cards, summary=summary, result=result,
     )
     handoff_summary = summary if summary is not None else result
@@ -2841,9 +3095,9 @@ def complete_task(
             _completed_event_payload(result, event_summary, verified_cards, metadata),
             run_id=run_id,
         )
-        successor.record_waiver(conn, task_id, run_id, metadata)
+        _record_successor_waiver(conn, task_id, run_id, metadata)
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
-    successor.maybe_wake_successor(
+    _maybe_wake_successor(
         conn, task_id, run_id, summary=summary, result=result, metadata=metadata,
         verified_cards=verified_cards,
     )

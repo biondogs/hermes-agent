@@ -2756,11 +2756,21 @@ _QUEUED_STATUSES = ("todo", "ready", "running", "triage")
 
 
 def _successor_guard_config() -> dict:
-    """``kanban.successor_guard`` merged over the code defaults."""
+    """``kanban.successor_guard`` from the shared kanban root config only, merged over defaults.
+
+    Reads ``kanban_home() / "config.yaml"`` — the shared root is the single
+    source of truth for kanban settings (fleet rule: kanban knobs live in the
+    global config only, never a seat's profile config). A dispatched worker
+    runs with ``HERMES_HOME=<root>/profiles/<seat>`` so ``load_config_readonly``
+    would see the seat's file and miss the root map; we must not use it.
+    Missing or unreadable root config yields the code defaults — never raises
+    into ``complete_task``.
+    """
     cfg = dict(DEFAULT_CONFIG["kanban"]["successor_guard"])
     try:
-        from hermes_cli.config import load_config_readonly
-        user = ((load_config_readonly() or {}).get("kanban") or {}).get("successor_guard")
+        from hermes_cli.config_backend import read_config_doc
+        root_cfg = read_config_doc(kanban_home() / "config.yaml") or {}
+        user = (root_cfg.get("kanban") or {}).get("successor_guard")
     except Exception:
         user = None
     if isinstance(user, dict):
@@ -2903,8 +2913,12 @@ def _successor_wake_assignee(cfg: dict, board: str) -> Optional[str]:
     routers = cfg.get("routers") if isinstance(cfg.get("routers"), dict) else {}
     cand = routers.get(board)
     if cand is None:
-        from hermes_cli.config import load_config_readonly
-        cand = ((load_config_readonly() or {}).get("kanban") or {}).get("orchestrator_profile")
+        try:
+            from hermes_cli.config_backend import read_config_doc
+            root_cfg2 = read_config_doc(kanban_home() / "config.yaml") or {}
+            cand = (root_cfg2.get("kanban") or {}).get("orchestrator_profile")
+        except Exception:
+            cand = None
     name = str(cand).strip() if cand else ""
     return name if name and profile_exists(name) else None
 

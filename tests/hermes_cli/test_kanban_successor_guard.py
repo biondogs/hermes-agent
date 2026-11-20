@@ -342,12 +342,166 @@ def test_d3_no_router_entry_falls_back_to_orchestrator(conn, monkeypatch):
     _cfg3 = lambda: dict(base, routers={})
     monkeypatch.setattr(kb, "_successor_guard_config", _cfg3)
     monkeypatch.setattr("hermes_cli.kanban_db._successor_guard_config", _cfg3)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_config_readonly",
-        lambda: {"kanban": {"orchestrator_profile": "kanban-orchestrator"}},
-    )
+    import hermes_cli.config_backend as _cb
+    monkeypatch.setattr(_cb, "read_config_doc", lambda path: {"kanban": {"orchestrator_profile": "kanban-orchestrator"}})
     _make_stale_running(conn, hours_ago=48)
     tid = _create(conn, title="t", body="plain")
     kb.complete_task(conn, tid, summary="Next gap is X")
     row = conn.execute("SELECT assignee FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
     assert row is not None and row["assignee"] == "kanban-orchestrator"
+
+# ---------- AC2: worker-env tests — config must come from the root, not HERMES_HOME ----------
+
+def test_worker_root_config_drives_wake_and_gate(tmp_path, monkeypatch):
+    """Worker with HERMES_HOME=<root>/profiles/<seat> still sees root successor_guard."""
+    import hermes_cli.config_backend as _cb
+    # tmp root with its own config.yaml holding the guard
+    root = tmp_path / "root"
+    root.mkdir()
+    profiles_dir = root / "profiles" / "worker-seat"
+    profiles_dir.mkdir(parents=True)
+    # Root config: wake true, router for default -> coder
+    (root / "config.yaml").write_text(
+        "kanban:\n  successor_guard:\n    gate: true\n    wake: true\n    wake_require_idle_queue: false\n    fresh_window_s: 21600\n    wake_patterns:\n      - \"\\\\bnext (gap|step|card|peel|phase|layer|run)\\\\b\"\n    routers:\n      default: coder\n"
+    )
+    # Worker profile config has NO successor_guard (empty)
+    (profiles_dir / "config.yaml").write_text("model: gpt-4\n")
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", str(profiles_dir))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(root / "k.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fakehome")
+    # ensure profile_exists sees coder
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda n: n == "coder")
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as conn:
+        # gate should be enforced from root (gate true)
+        tid = _create(conn, title="t", body="Do\nSUCCESSOR: required\n")
+        try:
+            kb.complete_task(conn, tid, summary="done")
+            assert False, "gate should have refused"
+        except kb.MissingSuccessorError:
+            pass
+        # wake fires using root router even though worker profile has no successor_guard
+        tid2 = _create(conn, title="peel", body="plain")
+        assert kb.complete_task(conn, tid2, summary="Next gap is slot_mapping") is True
+        wake = conn.execute("SELECT assignee FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
+        assert wake is not None and wake["assignee"] == "coder"
+
+
+def test_worker_profile_wake_false_is_ignored(tmp_path, monkeypatch):
+    """Profile config saying wake:false must not override root wake:true."""
+    root = tmp_path / "root"
+    root.mkdir()
+    profiles_dir = root / "profiles" / "worker-seat"
+    profiles_dir.mkdir(parents=True)
+    (root / "config.yaml").write_text(
+        "kanban:\n  successor_guard:\n    gate: true\n    wake: true\n    wake_require_idle_queue: false\n    fresh_window_s: 21600\n    wake_patterns:\n      - \"\\\\bnext (gap|step|card|peel|phase|layer|run)\\\\b\"\n    routers:\n      default: coder\n"
+    )
+    # Worker profile explicitly says wake false — must be ignored
+    (profiles_dir / "config.yaml").write_text(
+        "kanban:\n  successor_guard:\n    wake: false\n"
+    )
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", str(profiles_dir))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(root / "k.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fakehome")
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda n: n == "coder")
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as conn:
+        tid = _create(conn, title="peel", body="plain")
+        assert kb.complete_task(conn, tid, summary="Next step is X") is True
+        assert conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone() is not None
+
+
+def test_worker_root_gate_false_disables_gate(tmp_path, monkeypatch):
+    """Root gate:false disables gate even inside a profile-home process."""
+    root = tmp_path / "root"
+    root.mkdir()
+    profiles_dir = root / "profiles" / "worker-seat"
+    profiles_dir.mkdir(parents=True)
+    (root / "config.yaml").write_text(
+        "kanban:\n  successor_guard:\n    gate: false\n    wake: false\n"
+    )
+    (profiles_dir / "config.yaml").write_text("model: gpt-4\n")
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", str(profiles_dir))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(root / "k.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fakehome")
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as conn:
+        tid = _create(conn, title="t", body="Do\nSUCCESSOR: required\n")
+        # gate false -> completes without successor
+        assert kb.complete_task(conn, tid, summary="done") is True
+        assert conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()["status"] == "done"
+
+
+def test_worker_root_orchestrator_profile_fallback(tmp_path, monkeypatch):
+    """No routers entry -> fallback to root kanban.orchestrator_profile."""
+    root = tmp_path / "root"
+    root.mkdir()
+    profiles_dir = root / "profiles" / "worker-seat"
+    profiles_dir.mkdir(parents=True)
+    (root / "config.yaml").write_text(
+        "kanban:\n  successor_guard:\n    gate: true\n    wake: true\n    wake_require_idle_queue: false\n    fresh_window_s: 21600\n    wake_patterns:\n      - \"\\\\bnext (gap|step|card|peel|phase|layer|run)\\\\b\"\n    routers: {}\n  orchestrator_profile: kanban-orchestrator\n"
+    )
+    (profiles_dir / "config.yaml").write_text("model: gpt-4\n")
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", str(profiles_dir))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(root / "k.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fakehome")
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda n: n == "kanban-orchestrator")
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as conn:
+        tid = _create(conn, title="peel", body="plain")
+        assert kb.complete_task(conn, tid, summary="Next gap is Y") is True
+        wake = conn.execute("SELECT assignee FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
+        assert wake is not None and wake["assignee"] == "kanban-orchestrator"
+
+
+def test_worker_missing_or_broken_root_config_defaults(tmp_path, monkeypatch):
+    """Missing or broken root config -> defaults (gate true, wake false), no exception."""
+    root = tmp_path / "root"
+    root.mkdir()
+    profiles_dir = root / "profiles" / "worker-seat"
+    profiles_dir.mkdir(parents=True)
+    (profiles_dir / "config.yaml").write_text("model: gpt-4\n")
+    # No root config.yaml at all
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", str(profiles_dir))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(root / "k.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fakehome")
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as conn:
+        # gate default true -> refusal
+        tid = _create(conn, title="t", body="Do\nSUCCESSOR: required\n")
+        try:
+            kb.complete_task(conn, tid, summary="done")
+            assert False, "gate default true should refuse"
+        except kb.MissingSuccessorError:
+            pass
+        # wake default false -> no wake card
+        tid2 = _create(conn, title="plain", body="plain")
+        assert kb.complete_task(conn, tid2, summary="Next gap is Z") is True
+        assert conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone() is None
+
+    # Broken YAML in root config -> same defaults, no exception
+    (root / "config.yaml").write_text("kanban: [ broken yaml: :\n")
+    with kbc.connect() as conn:
+        tid3 = _create(conn, title="plain2", body="plain")
+        assert kb.complete_task(conn, tid3, summary="Next gap is Z") is True
+        assert conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone() is None

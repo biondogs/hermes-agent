@@ -23,7 +23,7 @@ all fail against the verbose 6.6KB text.
 """
 from agent.prompt_builder import KANBAN_GUIDANCE
 
-BUDGET_BYTES = 4800  # 4200 (R6 diet) + G-29 long-job detach rule (2026-10-26, operator-declared; t_4628c4aa) + G-29 10-second rule hjob run/wait (2026-11-06, operator-requested; t_05682ca8)
+BUDGET_BYTES = 5600  # 4200 (R6 diet) + G-29 long-job detach rule (2026-10-26, operator-declared; t_4628c4aa) + G-29 10-second rule hjob run/wait (2026-11-06, operator-requested; t_05682ca8) + milestone-note heartbeat convention (2026-11-19, t_5a24d39f/t_81cc05bd)
 
 # (marker, why it must survive)
 GUARANTEES = [

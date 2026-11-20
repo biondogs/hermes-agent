@@ -298,15 +298,16 @@ KANBAN_REQUEST_CHANGES_SCHEMA = _schema(
 KANBAN_HEARTBEAT_SCHEMA = _schema(
     "kanban_heartbeat",
     (
-        "Signal you're still alive during a long operation (training, encoding, crawls). Call every few minutes so "
-        "humans see liveness separately from PID checks. Pure side "
-        "effect — no work changes."
+        "Signal you're still alive during a long operation (training, encoding, crawls). Call every few minutes. "
+        "At each real milestone, and at least every 30 minutes of run time, pass a one-line plain-language `note` "
+        "(what is done, what comes next): the board's bot relays notes to the operator, and a running card with no "
+        "note for 45 minutes counts as a possible stall. Pure side effect \u2014 no work changes."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
         "note": _prop("string", (
-                "Optional short note describing current progress. "
-                "Shown in the event log."
+                "One plain-language line: what is done and what comes next. Relayed to the operator by the board's bot, "
+                "so no card ids or jargon. Shown in the event log."
         )),
     },
     [],

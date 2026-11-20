@@ -22,7 +22,17 @@ from cron.jobs import (
     rearm_oneshot,
     JOBS_FILE,
 )
-from cron.scheduler import tick
+import os as _os
+import sys as _sys
+# Avoid double-import of cron.scheduler when executed as `python -m cron.scheduler`:
+# cron/__init__.py runs first (package init), and importing cron.scheduler here would
+# preload it as `cron.scheduler` before runpy tries to exec it as __main__, triggering
+# RuntimeWarning and leaving two copies in sys.modules (interpreter-state race that
+# correlates with SIGBUS under concurrent boot pressure).
+if _os.environ.get("_HERMES_CRON_WORKER_BOOT") or "cron.scheduler" in _sys.argv:
+    tick = None  # lazy: external worker never uses tick; gateway imports cron.tick via direct import
+else:
+    from cron.scheduler import tick
 
 __all__ = [
     "JOBS_FILE",

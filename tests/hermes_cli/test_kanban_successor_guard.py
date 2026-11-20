@@ -70,10 +70,8 @@ def _wake_on(monkeypatch):
     from hermes_cli.config_defaults import DEFAULT_CONFIG
     # ensure a profile exists for routing: create via profile existence check
     # We'll monkeypatch profile_exists to return True for test assignee
-    import hermes_cli.profiles as prof
-    orig = prof.profile_exists
-    monkeypatch.setattr(prof, "profile_exists", lambda n: True if n in ("coder", "sw-pm", "kanban-orchestrator") else orig(n))
-    monkeypatch.setattr("hermes_cli.kanban_db._successor_guard_config", lambda: {
+    def _wake_cfg():
+        return {
         "gate": True,
         "wake": True,
         "wake_require_idle_queue": True,
@@ -86,7 +84,10 @@ def _wake_on(monkeypatch):
             r"\brecommend(s|ed|ing)?\b[^.\n]{0,60}\b(run|card|next|rerun)\b",
         ],
         "routers": {"default": "coder"},
-    })
+    }
+    monkeypatch.setattr(kb, "_successor_guard_config", _wake_cfg)
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda n: n in ("coder", "sw-pm", "kanban-orchestrator"))
+    monkeypatch.setattr("hermes_cli.kanban_db._successor_guard_config", _wake_cfg)
 
 
 # 3a: body declaration refused
@@ -325,7 +326,9 @@ def test_d2_wake_skips_are_recorded(conn, monkeypatch):
 def test_d3_dead_router_does_not_fall_back(conn, monkeypatch):
     _wake_on(monkeypatch)
     base = kb._successor_guard_config()
-    monkeypatch.setattr(kb, "_successor_guard_config", lambda: dict(base, routers={"default": "ghost-profile"}))
+    _cfg2 = lambda: dict(base, routers={"default": "ghost-profile"})
+    monkeypatch.setattr(kb, "_successor_guard_config", _cfg2)
+    monkeypatch.setattr("hermes_cli.kanban_db._successor_guard_config", _cfg2)
     _make_stale_running(conn, hours_ago=48)
     tid = _create(conn, title="t", body="plain")
     kb.complete_task(conn, tid, summary="Next gap is X")
@@ -336,7 +339,9 @@ def test_d3_dead_router_does_not_fall_back(conn, monkeypatch):
 def test_d3_no_router_entry_falls_back_to_orchestrator(conn, monkeypatch):
     _wake_on(monkeypatch)
     base = kb._successor_guard_config()
-    monkeypatch.setattr(kb, "_successor_guard_config", lambda: dict(base, routers={}))
+    _cfg3 = lambda: dict(base, routers={})
+    monkeypatch.setattr(kb, "_successor_guard_config", _cfg3)
+    monkeypatch.setattr("hermes_cli.kanban_db._successor_guard_config", _cfg3)
     monkeypatch.setattr(
         "hermes_cli.config.load_config_readonly",
         lambda: {"kanban": {"orchestrator_profile": "kanban-orchestrator"}},

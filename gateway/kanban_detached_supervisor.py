@@ -112,6 +112,7 @@ def adopt_detached_kanban_workers(authority):
                 # resolve per-home serving authority (runner facade vs direct authority)
                 serving = _resolve_serving_authority(authority, home)
                 _reattach_worker(serving, str(sock_path), scope, pid, birth)
+                _rearm_worker_execution_db(serving, scope)
                 # Also replay admission into session authority so prompt.receipt resolves
                 _replay_admission_for_scope(serving, scope)
                 adopted += 1
@@ -122,6 +123,36 @@ def adopt_detached_kanban_workers(authority):
     if adopted == 0:
         logger.info("Kanban adopt: completed adopted=0")
     return adopted
+
+
+def _rearm_worker_execution_db(authority, scope):
+    """Re-arm worker_executions.owner_epoch to authority.epoch for adopted worker."""
+    try:
+        execution_id = scope.get("execution_id")
+        if not execution_id:
+            return
+        epoch = getattr(authority, "epoch", None)
+        if not isinstance(epoch, int):
+            return
+        db = getattr(authority, "db", None)
+        if db is None:
+            return
+        def _write(conn):
+            row = conn.execute("SELECT owner_epoch, status FROM worker_executions WHERE execution_id=?", (execution_id,)).fetchone()
+            if row is None:
+                return
+            if row["owner_epoch"] == epoch and row["status"] == "running":
+                return
+            conn.execute("UPDATE worker_executions SET owner_epoch=?, status='running' WHERE execution_id=?", (epoch, execution_id))
+            try:
+                gen = scope.get("generation")
+                if isinstance(gen, int):
+                    conn.execute("UPDATE session_admissions SET owner_epoch=?, status='started' WHERE generation=? AND owner_epoch=? AND status IN ('started','unknown') AND (target_session_id=? OR EXISTS (SELECT 1 FROM json_each(lineage_json) WHERE value=?))", (epoch, gen, row["owner_epoch"], scope.get("session_id"), scope.get("session_id")))
+            except Exception:
+                pass
+        db._execute_write(_write)
+    except Exception:
+        logger.debug("DB re-arm failed for %s", scope.get("execution_id"), exc_info=True)
 
 def _replay_admission_for_scope(authority, scope):
     """Ensure the prior kanban admission is visible to prompt.receipt in the new epoch.

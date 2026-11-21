@@ -1,0 +1,309 @@
+$ systemctl --user show hermes-gateway.service
+rc=0
+Type=simple
+ExitType=main
+Restart=always
+RestartMode=normal
+NotifyAccess=none
+RestartUSec=5s
+RestartSteps=0
+RestartMaxDelayUSec=infinity
+RestartUSecNext=5s
+TimeoutStartUSec=1min 30s
+TimeoutStopUSec=5min 30s
+TimeoutAbortUSec=5min 30s
+TimeoutStartFailureMode=terminate
+TimeoutStopFailureMode=terminate
+RuntimeMaxUSec=infinity
+RuntimeRandomizedExtraUSec=0
+WatchdogUSec=0
+WatchdogTimestampMonotonic=0
+RootDirectoryStartOnly=no
+RemainAfterExit=no
+GuessMainPID=yes
+RestartPreventExitStatus=78
+RestartForceExitStatus=75
+SuccessExitStatus=75
+MainPID=5740
+ControlPID=0
+FileDescriptorStoreMax=0
+NFileDescriptorStore=0
+FileDescriptorStorePreserve=restart
+StatusErrno=0
+Result=success
+ReloadResult=success
+CleanResult=success
+UID=[not set]
+GID=[not set]
+NRestarts=0
+OOMPolicy=stop
+ReloadSignal=1
+ExecMainStartTimestamp=Fri 2026-11-20 17:33:54 EST
+ExecMainStartTimestampMonotonic=566022055
+ExecMainExitTimestampMonotonic=0
+ExecMainPID=5740
+ExecMainCode=0
+ExecMainStatus=0
+ExecStart={ path=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes ; argv[]=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes gateway run ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecStartEx={ path=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes ; argv[]=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes gateway run ; flags= ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecReload={ path=/bin/kill ; argv[]=/bin/kill -USR1 $MAINPID ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecReloadEx={ path=/bin/kill ; argv[]=/bin/kill -USR1 $MAINPID ; flags= ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecStop={ path=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes ; argv[]=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes --run-module gateway.systemd_stop_mark ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecStopEx={ path=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes ; argv[]=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes --run-module gateway.systemd_stop_mark ; flags=ignore-failure ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecStopPost={ path=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes ; argv[]=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes --run-module gateway.cgroup_cleanup ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+ExecStopPostEx={ path=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes ; argv[]=/home/arch/.hermes/hermes-agent/.hermes/bin/hermes --run-module gateway.cgroup_cleanup ; flags=ignore-failure ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+Slice=app.slice
+ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service
+ControlGroupId=6477
+MemoryCurrent=28601667584
+MemoryPeak=29092376576
+MemorySwapCurrent=0
+MemorySwapPeak=0
+MemoryZSwapCurrent=0
+MemoryAvailable=2097692622848
+CPUUsageNSec=17251022659000
+TasksCurrent=1021
+IPIngressBytes=[no data]
+IPIngressPackets=[no data]
+IPEgressBytes=[no data]
+IPEgressPackets=[no data]
+IOReadBytes=[not set]
+IOReadOperations=[not set]
+IOWriteBytes=[not set]
+IOWriteOperations=[not set]
+Delegate=no
+CPUAccounting=yes
+CPUWeight=[not set]
+StartupCPUWeight=[not set]
+CPUShares=[not set]
+StartupCPUShares=[not set]
+CPUQuotaPerSecUSec=infinity
+CPUQuotaPeriodUSec=infinity
+IOAccounting=no
+IOWeight=[not set]
+StartupIOWeight=[not set]
+BlockIOAccounting=no
+BlockIOWeight=[not set]
+StartupBlockIOWeight=[not set]
+MemoryAccounting=yes
+DefaultMemoryLow=0
+DefaultStartupMemoryLow=0
+DefaultMemoryMin=0
+MemoryMin=0
+MemoryLow=0
+StartupMemoryLow=0
+MemoryHigh=infinity
+StartupMemoryHigh=infinity
+MemoryMax=infinity
+StartupMemoryMax=infinity
+MemorySwapMax=infinity
+StartupMemorySwapMax=infinity
+MemoryZSwapMax=infinity
+StartupMemoryZSwapMax=infinity
+MemoryLimit=infinity
+DevicePolicy=auto
+TasksAccounting=yes
+TasksMax=629
+
+---
+$ systemctl --user status hermes-gateway.service
+rc=0
+● hermes-gateway.service - Hermes Agent Gateway - Messaging Platform Integration
+     Loaded: loaded (/home/arch/.config/systemd/user/hermes-gateway.service; enabled; preset: enabled)
+     Active: active (running) since Fri 2026-11-20 17:33:54 EST; 4h 25min ago
+   Main PID: 5740 (hermes)
+      Tasks: 1021 (limit: 629145)
+     Memory: 26.6G (peak: 27.0G)
+        CPU: 4h 47min 31.042s
+     CGroup: /user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service
+             ├─   5740 /home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3 -I -c "import os, re, sys\nimport contextlib, hashlib, io, pathlib, shutil, subprocess\nos.environ.pop('PYTHONHOME', None)\nos.environ.pop('PYTHONPATH', None)\nsys.path.insert(0, '/home/arch/.hermes/hermes-agent')\ndef _hermes_closure_repair():\n    import contextlib, hashlib, io, shutil, subprocess\n    from pathlib import Path\n    root = Path('/home/arch/.hermes/hermes-agent')\n    git = root / '.git'\n    try:\n        if git.is_file():\n            text = git.read_text(encoding='utf-8-sig').strip()\n            git = root / text[7:].strip() if text.startswith('gitdir:') else git\n        fields = dict(line.partition('=')[::2] for line in (git / 'hermes-update-pull').read_text(encoding='utf-8-sig').splitlines())\n    except OSError:\n        return\n    pre = fields.get('pre', '').strip()\n    if not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', pre):\n        return\n    closure = git / 'hermes-update-recovery' / pre\n    files = (*('hermes_cli/_early_recovery.py', 'hermes_cli/update_lock.py', 'hermes_cli/update_custody.py'), 'hermes_cli/__init__.py')\n\n    def blob_id(data):\n        return hashlib.new('sha1' if len(pre) == 40 else 'sha256', b'blob %d\\0' % len(data) + data).hexdigest()\n\n    def verified():\n        try:\n            listed = dict(line.split(' ', 1)[::-1] for line in (closure / 'MANIFEST').read_text(encoding='utf-8-sig').splitlines())\n            return (set(listed) == set(files) and listed['hermes_cli/__init__.py'] == blob_id(b'')\n                    and all(blob_id((closure / rel).read_bytes()) == oid for rel, oid in listed.items()))\n        except (OSError, ValueError):\n            return False\n\n    if not verified():\n        exe = fields.get('git', '').strip()\n        if not (os.path.isabs(exe) and os.path.isfile(exe)):\n            names = ('git.exe',) if os.name == 'nt' else ('git',)\n            exe = next((os.path.join(d, n) for d in os.environ.get('PATH', '').split(os.pathsep) if os.path.isabs(d)\n                        for n in names if os.path.isfile(os.path.join(d, n))), '')\n        if not exe:\n            return\n\n        def git_out(*args):\n            done = subprocess.run([exe, '--no-replace-objects', '-C', str(root), *args], capture_output=True, timeout=60,\n                                  stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))\n            if done.returncode != 0:\n                raise OSError(done.stderr)\n            return done.stdout\n\n        staging = closure.with_name('.%s.%d.launch' % (pre, os.getpid()))\n        try:\n            ids = {}\n            for entry in git_out('ls-tree', '-z', '--full-tree', pre, '--', *('hermes_cli/_early_recovery.py', 'hermes_cli/update_lock.py', 'hermes_cli/update_custody.py')).split(b'\\0'):\n                meta, _, rel = entry.decode('utf-8', 'replace').partition('\\t')\n                if meta.split()[1:2] == ['blob']:\n                    ids[rel] = meta.split()[2]\n            blobs = {'hermes_cli/__init__.py': b''}\n            for rel in ('hermes_cli/_early_recovery.py', 'hermes_cli/update_lock.py', 'hermes_cli/update_custody.py'):\n                blobs[rel] = git_out('cat-file', 'blob', ids[rel])\n                if blob_id(blobs[rel]) != ids[rel]:  # an object that inflates to bytes pre never had\n                    raise OSError('%s does not hash to %s' % (rel, ids[rel]))\n            blobs['MANIFEST'] = ''.join('
+
+---
+$ systemctl show hermes-gateway.service
+rc=0
+ExitType=main
+Restart=no
+RestartMode=normal
+NotifyAccess=none
+RestartUSec=100ms
+RestartSteps=0
+RestartMaxDelayUSec=infinity
+RestartUSecNext=100ms
+TimeoutStartUSec=1min 30s
+TimeoutStopUSec=1min 30s
+TimeoutAbortUSec=1min 30s
+TimeoutStartFailureMode=terminate
+TimeoutStopFailureMode=terminate
+RuntimeMaxUSec=infinity
+RuntimeRandomizedExtraUSec=0
+WatchdogUSec=infinity
+WatchdogTimestampMonotonic=0
+RootDirectoryStartOnly=no
+RemainAfterExit=no
+GuessMainPID=yes
+MainPID=0
+ControlPID=0
+FileDescriptorStoreMax=0
+NFileDescriptorStore=0
+FileDescriptorStorePreserve=restart
+StatusErrno=0
+Result=success
+ReloadResult=success
+CleanResult=success
+UID=[not set]
+GID=[not set]
+NRestarts=0
+ReloadSignal=1
+ExecMainStartTimestampMonotonic=0
+ExecMainExitTimestampMonotonic=0
+ExecMainPID=0
+ExecMainCode=0
+ExecMainStatus=0
+ControlGroupId=0
+MemoryCurrent=[not set]
+MemoryPeak=[not set]
+MemorySwapCurrent=[not set]
+MemorySwapPeak=[not set]
+MemoryZSwapCurrent=[not set]
+MemoryAvailable=[not set]
+CPUUsageNSec=[not set]
+TasksCurrent=[not set]
+IPIngressBytes=[no data]
+IPIngressPackets=[no data]
+IPEgressBytes=[no data]
+IPEgressPackets=[no data]
+IOReadBytes=[not set]
+IOReadOperations=[not set]
+IOWriteBytes=[not set]
+IOWriteOperations=[not set]
+Delegate=no
+CPUAccounting=yes
+CPUWeight=[not set]
+StartupCPUWeight=[not set]
+CPUShares=[not set]
+StartupCPUShares=[not set]
+CPUQuotaPerSecUSec=infinity
+CPUQuotaPeriodUSec=infinity
+IOAccounting=no
+IOWeight=[not set]
+StartupIOWeight=[not set]
+BlockIOAccounting=no
+BlockIOWeight=[not set]
+StartupBlockIOWeight=[not set]
+MemoryAccounting=yes
+DefaultMemoryLow=0
+DefaultStartupMemoryLow=0
+DefaultMemoryMin=0
+MemoryMin=0
+MemoryLow=0
+StartupMemoryLow=0
+MemoryHigh=infinity
+StartupMemoryHigh=infinity
+MemoryMax=infinity
+StartupMemoryMax=infinity
+MemorySwapMax=infinity
+StartupMemorySwapMax=infinity
+MemoryZSwapMax=infinity
+StartupMemoryZSwapMax=infinity
+MemoryLimit=infinity
+DevicePolicy=auto
+TasksAccounting=yes
+TasksMax=629145
+IPAccounting=no
+ManagedOOMSwap=auto
+ManagedOOMMemoryPressure=auto
+ManagedOOMMemoryPressureLimit=0
+ManagedOOMPreference=none
+MemoryPressureWatch=auto
+MemoryPressureThresholdUSec=200ms
+CoredumpReceive=no
+UMask=0022
+LimitCPU=infinity
+LimitCPUSoft=infinity
+LimitFSIZE=infinity
+LimitFSIZESoft=infinity
+LimitDATA=infinity
+LimitDATASoft=infinity
+LimitSTACK=infinity
+LimitSTACKSoft=8388608
+LimitCORE=infinity
+LimitCORESoft=0
+LimitRSS=infinity
+LimitRSSSoft=infinity
+LimitNOFILE=1048576
+LimitNOFILESoft=1048576
+LimitAS=infinity
+LimitASSoft=infinity
+LimitNPROC=8253637
+LimitNPROCSoft=8253637
+LimitMEMLOCK=270492172288
+LimitMEMLOCKSoft=270492172288
+LimitLOCKS=infinity
+LimitLOCKSSoft=infinity
+LimitSIGPENDING=8253637
+LimitSIGPENDINGSoft=8253637
+LimitMSGQUEUE=819200
+LimitMSGQUEUESoft=819200
+LimitNICE=0
+LimitNICESoft=0
+LimitRTPRIO=0
+LimitRTPRIOSoft=0
+LimitRTTIME=infinity
+LimitRTTIMESoft=infinity
+RootEphemeral=no
+OOMScoreAdjust=0
+CoredumpFilter=0x33
+Nice=0
+IOSchedulingClass=2
+IOSchedulingPriority=4
+CPUSchedulingPolicy=0
+CPUSchedulingPriority=0
+CPUAffinityFromNUMA=no
+NUMAPolicy=n/a
+TimerSlackNSec=50000
+CPUSchedulingResetOnFork=no
+NonBlocking=no
+StandardInput=null
+StandardOutput=inherit
+StandardError=inherit
+TTYReset=no
+TTYVHangup=no
+TTYVTDisallocate=no
+SyslogPriority=30
+SyslogLevelPrefix=yes
+SyslogLevel=6
+SyslogFacility=3
+LogLevelMax=-1
+LogRateLimitIntervalUSec=0
+LogRateLimitBurst=0
+SecureBits=0
+CapabilityBoundingSet=cap_chown cap_dac_override cap_dac_read_search cap_fowner cap_fsetid cap_kill cap_setgid cap_setuid cap_setpcap cap_linux_immutable cap_net_bind_service cap_net_broadcast cap_net_admin cap_net_raw cap_ipc_lock cap_ipc_owner cap_sys_module cap_sys_rawio cap_sys_chroot cap_sys_ptrace cap_sys_pacct cap_sys_admin cap_sys_boot cap_sys_nice cap_sys_resource cap_sys_time cap_sys_tty_config cap_mknod cap_lease cap_audit_write cap_audit_control cap_setfcap cap_mac_override cap_mac_admin cap_syslog cap_wake_alarm cap_block_suspend cap_audit_read cap_perfmon cap_bpf cap_checkpoint_restore
+DynamicUser=no
+SetLoginEnvironment=no
+RemoveIPC=no
+PrivateTmp
+
+---
+$ systemctl status hermes-gateway.service
+rc=4
+
+Unit hermes-gateway.service could not be found.
+
+---
+$ ps -o pid,ppid,comm -p 1
+rc=0
+    PID    PPID COMMAND
+      1       0 systemd
+
+
+---
+$ cat /proc/1/comm
+systemd
+
+---
+$ ls /run/systemd/system/
+netplan-ovs-cleanup.service
+systemd-networkd-wait-online.service.d
+systemd-networkd.service.wants
+
+---

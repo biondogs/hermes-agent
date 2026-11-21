@@ -1,0 +1,29 @@
+{
+  "marker": "HARNESS-r20-walls",
+  "walls": [
+    {
+      "site": "mid-turn-owning",
+      "wall_s": 0.02,
+      "limit_s": 2.0,
+      "pass": true
+    },
+    {
+      "site": "mid-turn-successor",
+      "wall_s": 0.02,
+      "limit_s": 2.0,
+      "pass": true
+    },
+    {
+      "site": "idle",
+      "wall_s": 0.02,
+      "limit_s": 2.0,
+      "pass": true
+    },
+    {
+      "site": "idle-calib",
+      "wall_s": 0.02,
+      "limit_s": 2.0,
+      "pass": true
+    }
+  ]
+}

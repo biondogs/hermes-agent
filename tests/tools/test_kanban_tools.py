@@ -1386,6 +1386,159 @@ def test_maybe_auto_subscribe_swallows_add_notify_sub_failure(monkeypatch, worke
 
 
 # ---------------------------------------------------------------------------
+# reply_to_origin — per-card passive notify (spec 79499e9834 s4)
+# ---------------------------------------------------------------------------
+
+def test_reply_to_origin_chat_env_creates_one_row(monkeypatch, worker_env, tmp_path):
+    """(i) chat env + flag -> exactly one row with spec mode/kinds/profile."""
+    home = tmp_path / "rto-home-1" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\\n  auto_subscribe_on_create: false\\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    try:
+        from hermes_constants import _config_cache
+        _config_cache.clear()
+    except Exception:
+        pass
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42", thread_id="thread-7", user_id="user-9", profile="swco-butler")
+    try:
+        from tools import kanban_tools as kt
+        out = kt._handle_create({"title": "rto chat", "assignee": "peer", "reply_to_origin": True})
+    finally:
+        clear_session_vars(tokens)
+    d = __import__("json").loads(out)
+    assert d["ok"] is True
+    assert d["reply_to_origin_armed"] is True
+    assert d["subscribed"] is True
+    subs = _list_subs_for_task(d["task_id"])
+    assert len(subs) == 1
+    s = subs[0]
+    assert s["platform"] == "telegram"
+    assert s["chat_id"] == "chat-42"
+    assert s["thread_id"] == "thread-7"
+    assert s["delivery_mode"] == "notify"
+    assert s["kinds"] == ["completed", "blocked", "gave_up", "crashed", "timed_out"]
+    assert s["notifier_profile"] == "swco-butler"
+
+
+def test_reply_to_origin_no_flag_zero_rows(monkeypatch, worker_env, tmp_path):
+    """(ii) same env, no flag, global false -> zero rows."""
+    home = tmp_path / "rto-home-2" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\\n  auto_subscribe_on_create: false\\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42", thread_id="thread-7")
+    try:
+        from tools import kanban_tools as kt
+        out = kt._handle_create({"title": "rto no flag", "assignee": "peer"})
+    finally:
+        clear_session_vars(tokens)
+    d = __import__("json").loads(out)
+    assert d["ok"] is True
+    assert d["reply_to_origin_armed"] is False
+    # subscribed may be True if global auto_subscribe is on; the key check is no reply_to_origin row with notify mode
+    subs = _list_subs_for_task(d["task_id"])
+    assert not any(s.get("delivery_mode") == "notify" and s.get("kinds") == ["completed", "blocked", "gave_up", "crashed", "timed_out"] for s in subs)
+
+
+def test_reply_to_origin_cli_no_env_zero_rows(monkeypatch, worker_env):
+    """(iii) CLI/cron caller (no env) + flag -> zero rows, armed=false, no exception."""
+    monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_CHAT_ID", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_KEY", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    from gateway.session_context import clear_session_vars
+    try:
+        from gateway.session_context import set_session_vars
+        tokens = set_session_vars(platform="", chat_id="")
+        clear_session_vars(tokens)
+    except Exception:
+        pass
+    from tools import kanban_tools as kt
+    out = kt._handle_create({"title": "rto cli", "assignee": "peer", "reply_to_origin": True})
+    d = __import__("json").loads(out)
+    assert d["ok"] is True
+    assert d["ok"] is True
+    assert d["reply_to_origin_armed"] is False
+    assert d["subscribed"] is False
+    assert _list_subs_for_task(d["task_id"]) == []
+
+
+def test_reply_to_origin_idempotent_preseeded(monkeypatch, worker_env, tmp_path):
+    """(iv) pre-seeded identical row + flag -> row count unchanged."""
+    home = tmp_path / "rto-home-4" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\\n  auto_subscribe_on_create: false\\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from gateway.session_context import set_session_vars, clear_session_vars
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42", thread_id="thread-7", profile="swco-butler")
+    try:
+        from tools import kanban_tools as kt
+        out = kt._handle_create({"title": "rto idempotent", "assignee": "peer", "reply_to_origin": True})
+        d = __import__("json").loads(out)
+        assert d["ok"] is True
+        tid = d["task_id"]
+        assert d["subscribed"] is True
+        subs_before = _list_subs_for_task(tid)
+        assert len(subs_before) == 1
+        conn = kbc.connect()
+        try:
+            kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-42", thread_id="thread-7", notifier_profile="swco-butler", delivery_mode="notify", kinds="completed,blocked,gave_up,crashed,timed_out")
+        finally:
+            conn.close()
+        subs_after = _list_subs_for_task(tid)
+        assert len(subs_after) == 1, "pre-seeded identical row should not increase count"
+    finally:
+        clear_session_vars(tokens)
+
+
+def test_reply_to_origin_swallows_add_notify_sub_failure(monkeypatch, worker_env, tmp_path):
+    """(v) add_notify_sub monkeypatched to raise + flag -> create still succeeds, armed=false."""
+    home = tmp_path / "rto-home-5" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\\n  auto_subscribe_on_create: false\\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    try:
+        from tools import kanban_tools as kt
+        from hermes_cli import kanban_db_notify as kbn
+        monkeypatch.setattr(kbn, "add_notify_sub", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+        out = kt._handle_create({"title": "rto boom", "assignee": "peer", "reply_to_origin": True})
+        d = __import__("json").loads(out)
+        assert d["ok"] is True
+        assert d["reply_to_origin_armed"] is False
+    finally:
+        clear_session_vars(tokens)
+
+
+def test_reply_to_origin_global_true_no_flag_legacy(monkeypatch, worker_env, tmp_path):
+    """(vi) global flag true + no flag -> legacy auto row notify+wake unchanged."""
+    home = tmp_path / "rto-home-6" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\\n  auto_subscribe_on_create: true\\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    try:
+        from tools import kanban_tools as kt
+        out = kt._handle_create({"title": "rto legacy", "assignee": "peer"})
+        d = __import__("json").loads(out)
+        assert d["ok"] is True
+        assert d["reply_to_origin_armed"] is False
+        assert d["subscribed"] is True
+        subs = _list_subs_for_task(d["task_id"])
+        assert len(subs) == 1
+        assert subs[0]["delivery_mode"] == "notify+wake"
+    finally:
+        clear_session_vars(tokens)
+
+
+# ---------------------------------------------------------------------------
 # Attachments — kanban_attach / kanban_attach_url / kanban_attachments
 # ---------------------------------------------------------------------------
 

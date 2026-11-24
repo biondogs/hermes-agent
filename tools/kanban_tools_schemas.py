@@ -530,6 +530,11 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "the profile's provider and will fail if it belongs "
                 "to a different one. Requires 'model'."
         )),
+        "reply_to_origin": _prop("boolean", (
+                "If true, subscribe the calling chat to this task\u2019s terminal events "
+                "(completed,blocked,gave_up,crashed,timed_out) via a passive notify row; "
+                "no-op for CLI/cron callers without a gateway session. Never fails create."
+        )),
     },
     ["title", "assignee"],
 )

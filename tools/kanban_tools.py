@@ -1200,6 +1200,7 @@ def _handle_create(args: dict, **kw) -> str:
     triage, skills, goal_mode = (
         _parse_bool_arg(args, "triage"), _coerce_str_list(args.get("skills"), "skills", "skill names"),
         _parse_bool_arg(args, "goal_mode"))
+    reply_to_origin = _parse_bool_arg(args, "reply_to_origin")
     model_override, provider_override = args.get("model"), args.get("provider")
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
@@ -1241,8 +1242,14 @@ def _handle_create(args: dict, **kw) -> str:
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
+        reply_to_origin_armed = False
+        if reply_to_origin:
+            reply_to_origin_armed = _arm_reply_to_origin(conn, new_tid)
+            subscribed = _has_caller_sub(conn, new_tid)
+        else:
+            subscribed = _maybe_auto_subscribe(conn, new_tid)
         return _ok(task_id=new_tid, **landed, **gate,
-                   subscribed=_maybe_auto_subscribe(conn, new_tid))
+                   subscribed=subscribed, reply_to_origin_armed=reply_to_origin_armed)
 
 
 def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
@@ -1315,6 +1322,45 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         notifier_profile=notifier_profile,
         delivery_mode="notify+wake" if platform != "tui" else None,
         delivery_metadata=delivery_metadata or None)
+
+
+REPLY_TO_ORIGIN_KINDS = "completed,blocked,gave_up,crashed,timed_out"
+
+
+def _has_caller_sub(conn: Any, task_id: str) -> bool:
+    target = _resolve_notify_target()
+    if target is None:
+        return False
+    try:
+        from hermes_cli import kanban_db_notify as _kbn
+        return any(
+            sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"]
+            and (sub["thread_id"] or "") == (target["thread_id"] or "")
+            for sub in _kbn.list_notify_subs(conn, task_id)
+        )
+    except Exception:  # health: allow BLE001 -- bookkeeping must never fail kanban_create
+        return False
+
+
+def _arm_reply_to_origin(conn: Any, task_id: str) -> bool:
+    target = _resolve_notify_target()
+    if target is None:
+        return False
+    try:
+        from hermes_cli import kanban_db_notify as _kbn
+        if any(
+            sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"]
+            and (sub["thread_id"] or "") == (target["thread_id"] or "")
+            for sub in _kbn.list_notify_subs(conn, task_id)
+        ):
+            return True
+        target["delivery_mode"] = "notify"
+        target["kinds"] = REPLY_TO_ORIGIN_KINDS
+        _kbn.add_notify_sub(conn, task_id=task_id, **target)
+        return True
+    except Exception:  # health: allow BLE001 -- bookkeeping must never fail kanban_create
+        logger.warning("_arm_reply_to_origin failed for %s", task_id, exc_info=True)
+        return False
 
 
 def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:

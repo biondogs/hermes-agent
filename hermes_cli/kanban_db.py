@@ -4123,9 +4123,16 @@ def unblock_task(
         # unbounded; only complete_task clears them. ``consecutive_failures``
         # (the dispatcher's spawn/crash counter) IS reset — a deliberate unblock
         # is a fresh start for the retry budget.
+        # The claim columns are cleared too (LOCAL HOTFIX t_62b55430): no idle
+        # status owns a claim, and ``_claim_and_open_run`` requires
+        # ``claim_lock IS NULL``, so a lock that survived into blocked (direct-SQL
+        # block, legacy row) would otherwise make the released card unclaimable
+        # forever (gaudi t_3d6eef89: ``ready`` 6.5 h behind a dead gateway's lock).
         cur = conn.execute(
             "UPDATE tasks SET status = ?, current_run_id = NULL, "
-            "consecutive_failures = 0, last_failure_error = NULL "
+            "consecutive_failures = 0, last_failure_error = NULL, "
+            "claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
+            "worker_started_at = NULL, last_heartbeat_at = NULL "
             "WHERE id = ? AND status IN ('blocked', 'scheduled', 'triage')", (new_status, task_id),
         )
         if cur.rowcount != 1:

@@ -159,7 +159,8 @@ class DispatchResult:
     promoted: int = 0
     reconciled_orphans: list[str] = field(default_factory=list)
     """``running`` cards requeued by :func:`reconcile_orphaned_running` (broken
-    claim bookkeeping, dead/gone worker)."""
+    claim bookkeeping, dead/gone worker), plus ``ready``/``review`` cards whose
+    leaked claim :func:`reconcile_leaked_idle_claims` released."""
     reaped_terminal_workers: list[str] = field(default_factory=list)
     """Task ids whose worker outlived its closed run and was terminated by
     :func:`reap_terminal_workers`."""
@@ -984,6 +985,96 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
             "(claim_lock=%r, worker_pid=%r)", tid, row["claim_lock"], pid,
         )
     return reconciled
+
+
+# Statuses the dispatcher claims from; ``_claim_and_open_run`` requires
+# ``claim_lock IS NULL`` on both.
+_CLAIMABLE_IDLE_STATUSES = ("ready", "review")
+
+
+def reconcile_leaked_idle_claims(conn: sqlite3.Connection) -> list[str]:
+    """Release leaked claim locks on claimable idle cards; returns their ids
+    (LOCAL HOTFIX t_62b55430).
+
+    Only ``_claim_and_open_run`` sets ``claim_lock``, and it flips the card to
+    ``running`` in the same UPDATE, so a ``ready``/``review`` card that still
+    holds a lock is always a leak (a direct-SQL transition, a legacy unblock
+    that preserved the claim, a DB restore). The claim CAS refuses it,
+    ``release_stale_claims`` scans only ``running`` and ``has_spawnable_ready``
+    filters ``claim_lock IS NULL``, so the card would wait forever with the board
+    reporting ``ready=1`` and nothing spawnable (gaudi t_3d6eef89, 6.5 h behind
+    lock ``ga01:106949`` of a dead gateway incarnation).
+
+    Released when the claim is expired or has no expiry. An unexpired lock waits
+    out its TTL (bounded delay, never a race with a claim in flight), and a row
+    whose recorded host-local worker is still alive is deferred: never clear a
+    claim beside a possibly-live worker. Status is unchanged; a leaked open run
+    is closed ``reclaimed``; a ``reconciled`` event (reason
+    ``leaked_idle_claim``) and a dispatcher comment record it. Not a worker
+    failure, so the breaker is not charged.
+    """
+    now = int(time.time())
+    host_prefix = _kb._host_prefix()
+    placeholders = ", ".join("?" for _ in _CLAIMABLE_IDLE_STATUSES)
+    rows = conn.execute(
+        "SELECT id, status, claim_lock, claim_expires, worker_pid, worker_started_at, "
+        "       last_heartbeat_at, current_run_id FROM tasks "
+        f"WHERE status IN ({placeholders}) AND claim_lock IS NOT NULL "
+        "  AND (claim_expires IS NULL OR claim_expires < ?)",
+        (*_CLAIMABLE_IDLE_STATUSES, now),
+    ).fetchall()
+    released: list[str] = []
+    for row in rows:
+        tid = row["id"]
+        lock = row["claim_lock"]
+        pid = row["worker_pid"]
+        if (lock.startswith(host_prefix) and pid
+                and _worker_alive(pid, _kb._row_get(row, "worker_started_at"))):
+            _kb._log.debug(
+                "kanban reconcile: %s task %s holds leaked claim %r but host-local "
+                "pid %s is alive — deferring", row["status"], tid, lock, pid,
+            )
+            continue
+        with _kb.write_txn(conn):
+            cur = conn.execute(
+                "UPDATE tasks SET claim_lock = NULL, claim_expires = NULL, "
+                "worker_pid = NULL, worker_started_at = NULL, last_heartbeat_at = NULL "
+                "WHERE id = ? AND status = ? AND claim_lock IS ? AND claim_expires IS ? "
+                "  AND worker_pid IS ?",
+                (tid, row["status"], lock, row["claim_expires"], pid),
+            )
+            if cur.rowcount != 1:
+                continue
+            payload = {
+                "reason": "leaked_idle_claim",
+                "status": row["status"],
+                "claim_lock": lock,
+                "claim_expires": _kb._to_epoch(row["claim_expires"]),
+                "worker_pid": _kb._opt_int(pid),
+                "last_heartbeat_at": _kb._to_epoch(row["last_heartbeat_at"]),
+                "now": now,
+            }
+            run_id = None
+            if row["current_run_id"] is not None:
+                run_id = _kb._end_run(
+                    conn, tid, outcome="reclaimed", status="reclaimed",
+                    error=f"leaked claim on {row['status']} card released",
+                    metadata=payload,
+                )
+            _kb._insert_comment(
+                conn, tid, "dispatcher",
+                f"reconciliation: card was '{row['status']}' but still held claim "
+                f"{lock} (expired or no expiry, no live worker) — claim released "
+                "so the dispatcher can pick it up",
+                now,
+            )
+            _kb._append_event(conn, tid, "reconciled", payload, run_id=run_id)
+            released.append(tid)
+        _kb._log.info(
+            "kanban reconcile: released leaked claim %r on %s task %s (worker_pid=%r)",
+            lock, row["status"], tid, pid,
+        )
+    return released
 
 
 def _error_fingerprint(error_text: str) -> str:
@@ -2300,6 +2391,10 @@ def _run_reclaim_phase(
     result.reclaimed = _kb.release_stale_claims(conn, failure_limit=failure_limit)
     if reconcile_orphans:
         result.reconciled_orphans = reconcile_orphaned_running(conn)
+        # Leaked locks on claimable idle cards share the gate and the bucket
+        # (LOCAL HOTFIX t_62b55430); released before recompute/spawn so the card
+        # dispatches this same tick.
+        result.reconciled_orphans.extend(reconcile_leaked_idle_claims(conn))
     result.stale = detect_stale_running(conn, stale_timeout_seconds=stale_timeout_seconds)
     result.crashed = detect_crashed_workers(conn, board=board)
     # Side-channel attributes (see detect_crashed_workers); rate-limited and

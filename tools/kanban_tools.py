@@ -1200,10 +1200,16 @@ def _handle_create(args: dict, **kw) -> str:
     triage, skills, goal_mode = (
         _parse_bool_arg(args, "triage"), _coerce_str_list(args.get("skills"), "skills", "skill names"),
         _parse_bool_arg(args, "goal_mode"))
-    reply_to_origin = _parse_bool_arg(args, "reply_to_origin")
     model_override, provider_override = args.get("model"), args.get("provider")
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
+    reply_to_origin = _parse_bool_arg(args, "reply_to_origin")
+    if reply_to_origin:
+        if os.environ.get("HERMES_KANBAN_TASK") and _is_dispatcher_owned_worker():
+            raise _Reject("reply_to_origin is for chat seats; a worker's new cards already inherit the origin chat of the card it is working on")
+        target = _resolve_notify_target()
+        if target is None or target["platform"].lower() in _get_session_bound_platforms():
+            raise _Reject("reply_to_origin needs a gateway chat session (telegram, discord, slack, ...); this caller has none \u2014 omit the flag")
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
         from tools.async_delegation import _current_origin_session_id
@@ -1242,14 +1248,15 @@ def _handle_create(args: dict, **kw) -> str:
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
-        reply_to_origin_armed = False
+        reply_info = None
         if reply_to_origin:
-            reply_to_origin_armed = _arm_reply_to_origin(conn, new_tid)
-            subscribed = _has_caller_sub(conn, new_tid)
-        else:
-            subscribed = _maybe_auto_subscribe(conn, new_tid)
-        return _ok(task_id=new_tid, **landed, **gate,
-                   subscribed=subscribed, reply_to_origin_armed=reply_to_origin_armed)
+            target = _resolve_notify_target()
+            reply_info = _subscribe_reply_to_origin(conn, new_tid, target)
+        subscribed = _maybe_auto_subscribe(conn, new_tid)
+        extra: dict = {"subscribed": subscribed}
+        if reply_info is not None:
+            extra["reply_to_origin"] = reply_info
+        return _ok(task_id=new_tid, **landed, **gate, **extra)
 
 
 def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
@@ -1324,43 +1331,43 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         delivery_metadata=delivery_metadata or None)
 
 
-REPLY_TO_ORIGIN_KINDS = "completed,blocked,gave_up,crashed,timed_out"
-
-
-def _has_caller_sub(conn: Any, task_id: str) -> bool:
-    target = _resolve_notify_target()
-    if target is None:
-        return False
+def _get_session_bound_platforms():
     try:
-        from hermes_cli import kanban_db_notify as _kbn
-        return any(
-            sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"]
-            and (sub["thread_id"] or "") == (target["thread_id"] or "")
-            for sub in _kbn.list_notify_subs(conn, task_id)
-        )
-    except Exception:  # health: allow BLE001 -- bookkeeping must never fail kanban_create
-        return False
+        from hermes_cli.kanban_db_notify import _SESSION_BOUND_PLATFORMS as _sbp
+        return {p.lower() for p in _sbp}
+    except Exception:
+        return {"tui", "local", "api_server"}
 
 
-def _arm_reply_to_origin(conn: Any, task_id: str) -> bool:
-    target = _resolve_notify_target()
-    if target is None:
-        return False
+def _subscribe_reply_to_origin(conn: Any, task_id: str, target: dict) -> dict:
     try:
+        from hermes_cli import kanban_db as kb
         from hermes_cli import kanban_db_notify as _kbn
-        if any(
-            sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"]
-            and (sub["thread_id"] or "") == (target["thread_id"] or "")
-            for sub in _kbn.list_notify_subs(conn, task_id)
-        ):
-            return True
-        target["delivery_mode"] = "notify"
-        target["kinds"] = REPLY_TO_ORIGIN_KINDS
-        _kbn.add_notify_sub(conn, task_id=task_id, **target)
-        return True
-    except Exception:  # health: allow BLE001 -- bookkeeping must never fail kanban_create
-        logger.warning("_arm_reply_to_origin failed for %s", task_id, exc_info=True)
-        return False
+        task = kb.get_task(conn, task_id)
+        if task is not None and getattr(task, "status", None) in ("done", "archived"):
+            return {"status": "task_already_done", "platform": target["platform"], "kinds": []}
+        existing = None
+        for sub in _kbn.list_notify_subs(conn, task_id):
+            if sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"] and (sub["thread_id"] or "") == (target["thread_id"] or ""):
+                existing = sub
+                break
+        if existing is not None:
+            ekinds = existing.get("kinds")
+            if ekinds is None:
+                return {"status": "already_subscribed", "platform": target["platform"], "kinds": []}
+            # ekinds is list when decoded; normalize
+            existing_set = set(ekinds) if isinstance(ekinds, (list, tuple, set)) else set()
+            union = existing_set | set(_kbn.REPLY_TO_ORIGIN_KINDS)
+            if union == existing_set:
+                return {"status": "already_subscribed", "platform": target["platform"], "kinds": sorted(union)}
+            _kbn.add_notify_sub(conn, task_id=task_id, platform=target["platform"], chat_id=target["chat_id"], thread_id=target.get("thread_id"), chat_type=target.get("chat_type"), user_id=target.get("user_id"), user_id_alt=target.get("user_id_alt"), notifier_profile=target.get("notifier_profile"), delivery_mode=None, kinds=tuple(sorted(union)), delivery_metadata=target.get("delivery_metadata"))
+            return {"status": "widened", "platform": target["platform"], "kinds": sorted(union)}
+        _kbn.add_notify_sub(conn, task_id=task_id, platform=target["platform"], chat_id=target["chat_id"], thread_id=target.get("thread_id"), chat_type=target.get("chat_type"), user_id=target.get("user_id"), user_id_alt=target.get("user_id_alt"), notifier_profile=target.get("notifier_profile"), delivery_mode="notify", kinds=_kbn.REPLY_TO_ORIGIN_KINDS, delivery_metadata=target.get("delivery_metadata"))
+        return {"status": "subscribed", "platform": target["platform"], "kinds": list(_kbn.REPLY_TO_ORIGIN_KINDS)}
+    except Exception as _exc:
+        logger.warning("reply_to_origin subscribe failed for %s: %r", task_id, _exc)
+        from hermes_cli.kanban_db_notify import REPLY_TO_ORIGIN_KINDS as _rk
+        return {"status": "failed", "platform": target["platform"], "kinds": list(_rk), "fallback": "board follow-through watcher (\u22645 min)"}
 
 
 def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:

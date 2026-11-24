@@ -175,7 +175,7 @@ _CROSS_BOARD_WARNED: set[tuple] = set()
 # Platforms whose chat ids are keys in the STAMPED profile's own session store
 # (TUI threads, local REPL sessions, api_server sessions): deriving those rows
 # to a board owner would point them at a session the owner profile never sees.
-_SESSION_BOUND_PLATFORMS = frozenset({"tui", "local", "api_server"})
+from hermes_cli.kanban_db_notify import _SESSION_BOUND_PLATFORMS
 
 
 def _sub_pinned_off_board(slug: str, sub: dict) -> tuple[Optional[str], str]:

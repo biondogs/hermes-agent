@@ -28,6 +28,10 @@ _NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
 
 logger = logging.getLogger(__name__)
 
+REPLY_TO_ORIGIN_KINDS: tuple[str, ...] = ("completed", "blocked", "gave_up")
+
+_SESSION_BOUND_PLATFORMS = frozenset({"tui", "local", "api_server"})
+
 _SCALAR_TYPES = (str, int, float, bool)
 
 # Subscription primary key predicate; every per-row statement below binds

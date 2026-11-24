@@ -1703,3 +1703,246 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+# --- ADR-0021 reply_to_origin T1-T12 ---
+# --- ADR-0021 reply_to_origin T1-T12 ---
+import logging
+
+def _count_tasks():
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        rows = conn.execute("SELECT count(*) FROM tasks").fetchone()
+        return int(rows[0])
+    finally:
+        conn.close()
+
+@pytest.fixture
+def chat_env(monkeypatch, tmp_path):
+    home = tmp_path / "chat-home" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\n  auto_subscribe_on_create: false\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_RUN_ID", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    from pathlib import Path as _Path
+    monkeypatch.setattr(_Path, "home", lambda: tmp_path / "chat-home")
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+    yield home
+
+def test_T1_reply_to_origin_subscribed(monkeypatch, chat_env):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42", thread_id="thr-1", user_id="u1", chat_type="forum", scope_id="s1", parent_chat_id="p1")
+    try:
+        out = kt._handle_create({"title": "t1", "assignee": "peer", "reply_to_origin": True})
+    finally:
+        clear_session_vars(tokens)
+    d = json.loads(out)
+    assert d["ok"] is True, d
+    assert d["subscribed"] is False
+    assert "reply_to_origin" in d
+    r = d["reply_to_origin"]
+    assert r["status"] == "subscribed"
+    assert r["platform"] == "telegram"
+    assert r["kinds"] == ["completed", "blocked", "gave_up"]
+    assert "chat_id" not in r and "chat" not in r
+    subs = _list_subs_for_task(d["task_id"])
+    assert len(subs) == 1
+    s = subs[0]
+    assert s["delivery_mode"] == "notify"
+    assert s["kinds"] == ["completed", "blocked", "gave_up"]
+    assert s["platform"] == "telegram" and s["chat_id"] == "chat-42"
+    assert s["thread_id"] == "thr-1"
+
+def test_T2_reply_to_origin_absent_no_row(monkeypatch, chat_env):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    try:
+        out = kt._handle_create({"title": "t2", "assignee": "peer"})
+        d = json.loads(out)
+        assert d["ok"] is True
+        assert "reply_to_origin" not in d
+        subs = _list_subs_for_task(d["task_id"])
+        assert len(subs) == 0
+        out2 = kt._handle_create({"title": "t2b", "assignee": "peer", "reply_to_origin": False})
+    finally:
+        clear_session_vars(tokens)
+    d2 = json.loads(out2)
+    assert "reply_to_origin" not in d2
+    assert len(_list_subs_for_task(d2["task_id"])) == 0
+
+def test_T3_no_session_flag_fails_no_task(monkeypatch, chat_env):
+    from tools import kanban_tools as kt
+    monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_CHAT_ID", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_KEY", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    before = _count_tasks()
+    out = kt._handle_create({"title": "t3", "assignee": "peer", "reply_to_origin": True})
+    d = json.loads(out)
+    assert "error" in d
+    assert _count_tasks() == before
+
+def test_T4_tui_and_api_server_refused(monkeypatch, chat_env):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    monkeypatch.setenv("HERMES_SESSION_KEY", "tui-key-123")
+    before = _count_tasks()
+    out = kt._handle_create({"title": "t4-tui", "assignee": "peer", "reply_to_origin": True})
+    d = json.loads(out)
+    assert "error" in d
+    assert _count_tasks() == before
+    monkeypatch.delenv("HERMES_SESSION_KEY", raising=False)
+    tokens = set_session_vars(platform="api_server", chat_id="chat-api")
+    try:
+        out2 = kt._handle_create({"title": "t4-api", "assignee": "peer", "reply_to_origin": True})
+        d2 = json.loads(out2)
+        assert "error" in d2
+        assert _count_tasks() == before
+    finally:
+        clear_session_vars(tokens)
+
+def test_T5_worker_refused(monkeypatch, worker_env):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    before = _count_tasks()
+    try:
+        out = kt._handle_create({"title": "t5-worker", "assignee": "peer", "reply_to_origin": True})
+    finally:
+        clear_session_vars(tokens)
+    d = json.loads(out)
+    assert "error" in d
+    assert _count_tasks() == before
+
+def test_T6_widen_existing_row(monkeypatch, chat_env):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42", thread_id="thr-1")
+    try:
+        out_p = kt._handle_create({"title": "parent6", "assignee": "peer"})
+        pid = json.loads(out_p)["task_id"]
+        conn = kbc.connect()
+        try:
+            kbn.add_notify_sub(conn, task_id=pid, platform="telegram", chat_id="chat-42", thread_id="thr-1", delivery_mode="notify+wake", kinds=["blocked"])
+        finally:
+            conn.close()
+        out_c = kt._handle_create({"title": "child6", "assignee": "peer", "parents": [pid], "reply_to_origin": True})
+        d = json.loads(out_c)
+        assert d["ok"] is True
+        assert d["reply_to_origin"]["status"] == "widened"
+        subs = _list_subs_for_task(d["task_id"])
+        ours = [s for s in subs if s["platform"]=="telegram" and s["chat_id"]=="chat-42" and (s["thread_id"] or "")=="thr-1"]
+        assert len(ours)==1
+        assert set(ours[0]["kinds"]) == {"completed","blocked","gave_up"}
+        assert ours[0]["delivery_mode"] == "notify+wake"
+    finally:
+        clear_session_vars(tokens)
+
+def test_T7_idempotency_done_no_row(monkeypatch, chat_env):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db as kb
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    try:
+        out1 = kt._handle_create({"title": "idemp7", "assignee": "peer", "idempotency_key": "key-t7"})
+        tid = json.loads(out1)["task_id"]
+        conn = kbc.connect()
+        try:
+            kb.complete_task(conn, tid, summary="done")
+        finally:
+            conn.close()
+        before = len(_list_subs_for_task(tid))
+        out2 = kt._handle_create({"title": "idemp7-again", "assignee": "peer", "idempotency_key": "key-t7", "reply_to_origin": True})
+        d2 = json.loads(out2)
+        assert d2["ok"] is True
+        assert d2["task_id"] == tid
+        assert d2["reply_to_origin"]["status"] == "task_already_done"
+        assert len(_list_subs_for_task(tid)) == before
+    finally:
+        clear_session_vars(tokens)
+
+def test_T8_global_auto_subscribe_does_not_overwrite(monkeypatch, tmp_path):
+    home = tmp_path / "t8-home" / ".hermes"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("kanban:\n  auto_subscribe_on_create: true\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_RUN_ID", raising=False)
+    from pathlib import Path as _Path
+    monkeypatch.setattr(_Path, "home", lambda: tmp_path / "t8-home")
+    from hermes_cli import kanban_db as kb
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    try:
+        out = kt._handle_create({"title": "t8", "assignee": "peer", "reply_to_origin": True})
+        d = json.loads(out)
+        assert d["ok"] is True
+        subs = _list_subs_for_task(d["task_id"])
+        assert len(subs)==1
+        assert subs[0]["delivery_mode"]=="notify"
+        assert subs[0]["kinds"]==["completed","blocked","gave_up"]
+    finally:
+        clear_session_vars(tokens)
+
+def test_T9_subscribe_failure_warning(monkeypatch, chat_env, caplog):
+    from tools import kanban_tools as kt
+    from gateway.session_context import set_session_vars, clear_session_vars
+    import hermes_cli.kanban_db_notify as kbn
+    orig = kbn.add_notify_sub
+    def boom(*a, **kw):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(kbn, "add_notify_sub", boom)
+    tokens = set_session_vars(platform="telegram", chat_id="chat-42")
+    try:
+        with caplog.at_level(logging.WARNING):
+            out = kt._handle_create({"title": "t9", "assignee": "peer", "reply_to_origin": True})
+        d = json.loads(out)
+        assert d["ok"] is True
+        assert d["reply_to_origin"]["status"] == "failed"
+        assert "reply_to_origin subscribe failed" in caplog.text
+    finally:
+        clear_session_vars(tokens)
+        monkeypatch.setattr(kbn, "add_notify_sub", orig)
+
+def test_T10_reply_kinds_subset_of_terminal():
+    from hermes_cli.kanban_db_notify import REPLY_TO_ORIGIN_KINDS
+    from gateway.kanban_watchers_notifier import TERMINAL_KINDS
+    assert set(REPLY_TO_ORIGIN_KINDS) <= set(TERMINAL_KINDS)
+
+def test_T11_claim_filters_crashed():
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_notify as kbn
+    from gateway.kanban_watchers_notifier import TERMINAL_KINDS
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="t11", assignee="peer")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="c11", kinds=kbn.REPLY_TO_ORIGIN_KINDS, delivery_mode="notify")
+        conn.execute("INSERT INTO task_events(task_id, kind, payload, created_at) VALUES (?,?,?,?)", (tid, "crashed", "{}", 1))
+        conn.execute("INSERT INTO task_events(task_id, kind, payload, created_at) VALUES (?,?,?,?)", (tid, "completed", "{}", 2))
+        conn.commit()
+        _, _, events = kbn.claim_unseen_events_for_sub(conn, task_id=tid, platform="telegram", chat_id="c11", kinds=TERMINAL_KINDS)
+        kinds = [e.kind for e in events]
+        assert "completed" in kinds
+        assert "crashed" not in kinds
+    finally:
+        conn.close()
+
+def test_T12_schema_has_reply_to_origin():
+    from tools.kanban_tools_schemas import KANBAN_CREATE_SCHEMA
+    props = KANBAN_CREATE_SCHEMA["parameters"]["properties"]
+    assert "reply_to_origin" in props
+    assert props["reply_to_origin"]["type"] == "boolean"

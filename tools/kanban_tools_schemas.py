@@ -531,9 +531,11 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "to a different one. Requires 'model'."
         )),
         "reply_to_origin": _prop("boolean", (
-                "If true, subscribe the calling chat to this task\u2019s terminal events "
-                "(completed,blocked,gave_up,crashed,timed_out) via a passive notify row; "
-                "no-op for CLI/cron callers without a gateway session. Never fails create."
+            "Chat seats only. When true, this card's result (the completion line plus any "
+            "pictures/videos declared in kanban_complete artifacts) and a block or give-up "
+            "notice are sent back to the chat you are talking in, within seconds. Only this "
+            "card (and cards spawned under it) is affected. Fails, creating nothing, when "
+            "called from a worker or from a session with no push chat (CLI, cron, TUI, API)."
         )),
     },
     ["title", "assignee"],

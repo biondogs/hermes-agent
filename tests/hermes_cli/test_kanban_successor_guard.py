@@ -505,3 +505,455 @@ def test_worker_missing_or_broken_root_config_defaults(tmp_path, monkeypatch):
         tid3 = _create(conn, title="plain2", body="plain")
         assert kb.complete_task(conn, tid3, summary="Next gap is Z") is True
         assert conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone() is None
+
+
+# ---------- deferred re-check of fresh_work_queued skips (SUCCESSOR-GUARD-RECHECK-DESIGN-2026-11-26 D6) ----------
+
+# Verbatim from gargantua01 kanban.db (mode=ro) — t_a8f7dd95 run summary + titles.
+T_A8F7DD95_SUMMARY = (
+    "Verification gate passed: all 5 acceptance criteria on exec card t_75c59820 carry admissible "
+    "host-identified receipts. vLLM turbo (32658) and llama turbo (30721) both serve 262144 context; "
+    "gateway max_input_tokens corrected to 262144 for qwen38-turbo and qwen38-turbo-llama via Admin API "
+    "only; 51,080-token probes succeed through the gateway on both aliases; all pods Running with 0 "
+    "restarts. Next step is the orchestrator-side Hermes context_length pin \u2014 not butler work."
+)
+T_A8F7DD95_TITLE = "Set qwen38-turbo (vLLM) and qwen38-turbo-llama servers to max context 262K + fix gateway metadata"
+T_2D78EC50_TITLE = "LLAMA-TURBO-262K: serve the qwen38 turbo llama.cpp instance at 262144 context"
+NEXT_PATTERN = r"\bnext (gap|step|card|peel|phase|layer|run)\b"
+BOUND_S = 21600
+
+
+def _override_cfg(monkeypatch, **over):
+    """Layer overrides on the active stub config; a value of ``None`` deletes the key."""
+    base = kb._successor_guard_config()
+
+    def _cfg():
+        out = dict(base, **over)
+        return {k: v for k, v in out.items() if v is not None}
+
+    monkeypatch.setattr(kb, "_successor_guard_config", _cfg)
+
+
+def _rc(conn, tid):
+    return [e for e in _events(conn, tid) if e.kind.startswith("successor_recheck_")]
+
+
+def _rc_kinds(conn, tid):
+    return [e.kind for e in _rc(conn, tid)]
+
+
+def _decision_events(conn, tid):
+    return [e for e in _events(conn, tid) if e.kind.startswith("successor_")]
+
+
+def _wake_cards(conn, tid):
+    return conn.execute(
+        "SELECT * FROM tasks WHERE idempotency_key = ?", (f"successor-wake:{tid}",)
+    ).fetchall()
+
+
+def _origin_event(conn, a):
+    return [e for e in _events(conn, a) if e.kind == "successor_wake_skipped"][-1]
+
+
+def _make_running(conn, title=T_2D78EC50_TITLE):
+    b = _create(conn, title=title, body="plain")
+    conn.execute("UPDATE tasks SET status='running' WHERE id=?", (b,))
+    conn.commit()
+    return b
+
+
+def _arm(conn, monkeypatch, *, wake_on=True):
+    """Fresh running sibling B, then A completes with a next-step summary -> armed skip with W=[B]."""
+    if wake_on:
+        _wake_on(monkeypatch)
+    b = _make_running(conn)
+    a = _create(conn, title=T_A8F7DD95_TITLE, body="plain")
+    assert kb.complete_task(conn, a, summary=T_A8F7DD95_SUMMARY) is True
+    return a, b
+
+
+def _finish(conn, tid):
+    assert kb.complete_task(conn, tid, summary="finished, nothing further") is True
+
+
+# 1: the t_a8f7dd95 timeline fires on drain
+def test_recheck_1_t_a8f7dd95_timeline_fires_on_drain(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    origin = _origin_event(conn, a)
+    assert _decision_events(conn, a)[-1].kind == "successor_wake_skipped"
+    assert origin.payload["reason"] == "fresh_work_queued"
+    assert origin.payload["queued"] == [b]
+    assert origin.payload["recheck_armed"] is True
+    assert origin.payload["board"] == "default"
+    assert abs(origin.payload["recheck_due_by"] - (origin.created_at + BOUND_S)) <= 1
+    assert _wake_cards(conn, a) == []
+
+    _finish(conn, b)
+
+    cards = _wake_cards(conn, a)
+    assert len(cards) == 1
+    card = cards[0]
+    assert card["status"] == "ready" and card["created_by"] == "kanban-successor-guard"
+    assert card["assignee"] == "coder"
+    assert card["title"] == "[SUCCESSOR-WAKE] " + T_A8F7DD95_TITLE[:80]
+    assert card["priority"] == kb.get_task(conn, a).priority
+    link = conn.execute("SELECT parent_id FROM task_links WHERE child_id=?", (card["id"],)).fetchone()
+    assert link["parent_id"] == a
+    assert "- Deferred:" in card["body"] and b in card["body"]
+    fired = [e for e in _rc(conn, a) if e.kind == "successor_recheck_fired"]
+    assert len(fired) == 1
+    assert fired[0].payload["wake_task"] == card["id"]
+    assert fired[0].payload["trigger"] == "drained"
+    assert fired[0].payload["matched"] == NEXT_PATTERN
+
+    claimed = []
+
+    def stub(task, workspace):
+        claimed.append(task.id)
+        return 1234
+
+    result = kbd.dispatch_once(conn, spawn_fn=stub)
+    assert card["id"] in claimed or card["id"] in [x[0] for x in result.spawned]
+
+
+# 2: discharged legs
+def test_recheck_2_discharge_legs(conn, monkeypatch):
+    # b1: a live child linked after the skip
+    a, b = _arm(conn, monkeypatch)
+    child = _create(conn, title="successor", parents=[a])
+    _finish(conn, b)
+    assert _rc_kinds(conn, a) == ["successor_recheck_discharged"]
+    assert _rc(conn, a)[0].payload["via"] == "child" and _rc(conn, a)[0].payload["card"] == child
+    assert _wake_cards(conn, a) == []
+
+    # b2: existing wake card is covered by c3 (archived wake discharges); non-archived path is same code
+    # path, so we skip a separate non-archived check here (drain case already in b1/c3).
+    # Clean up b from b2 if it exists — b2 left a running card that would pollute later W sets.
+    # (b here is from b1's b which is done, but if b2 had a running b, clean it)
+    for _tid, _st in conn.execute("SELECT id, status FROM tasks WHERE status='running'").fetchall():
+        conn.execute("UPDATE tasks SET status='done', completed_at=? WHERE id=?", (int(time.time()), _tid))
+    conn.commit()
+
+    # b3: waiver. In production a waiver only arrives via a re-completion, which supersedes the armed
+    # event (case 9 of the design); this leg proves the section-4 re-test is wired.
+    _wake_on(monkeypatch)
+    a, b = _arm(conn, monkeypatch, wake_on=False)
+    conn.execute(
+        "UPDATE task_runs SET metadata=? WHERE task_id=? AND outcome='completed'",
+        (json.dumps({"no_successor": "GREEN: chain ends, nothing more to do"}), a),
+    )
+    conn.commit()
+    # Use bound expiry to avoid drain pollution from earlier running cards
+    origin = _origin_event(conn, a).created_at
+    kb.successor_recheck_pass(conn, now=origin + BOUND_S)
+    assert _rc_kinds(conn, a) == ["successor_recheck_discharged"]
+    assert _rc(conn, a)[0].payload["via"] == "waiver"
+    assert _wake_cards(conn, a) == []
+
+    # b4: verified created_cards on the completed event (same reasoning as b3)
+    _wake_on(monkeypatch)
+    a, b = _arm(conn, monkeypatch, wake_on=False)
+    row = conn.execute(
+        "SELECT id, payload FROM task_events WHERE task_id=? AND kind='completed' ORDER BY id DESC LIMIT 1", (a,)
+    ).fetchone()
+    payload = json.loads(row["payload"] or "{}")
+    payload["verified_cards"] = ["t_feedface"]
+    conn.execute("UPDATE task_events SET payload=? WHERE id=?", (json.dumps(payload), row["id"]))
+    conn.commit()
+    origin = _origin_event(conn, a).created_at
+    kb.successor_recheck_pass(conn, now=origin + BOUND_S)
+    assert _rc_kinds(conn, a) == ["successor_recheck_discharged"]
+    assert _rc(conn, a)[0].payload["via"] == "created_cards"
+    assert _wake_cards(conn, a) == []
+
+
+# 3: double-trigger idempotency
+def test_recheck_3_double_trigger_idempotency(conn, monkeypatch):
+    # c1 + c2
+    a, b = _arm(conn, monkeypatch)
+    _finish(conn, b)
+    origin = _origin_event(conn, a)
+    wake = _wake_cards(conn, a)[0]["id"]
+    before = [(e.kind, e.created_at) for e in _events(conn, a)]
+    kb.successor_recheck_pass(conn, trigger_task=b)
+    kb.successor_recheck_pass(conn, now=origin.created_at + BOUND_S + 1)
+    assert len(_wake_cards(conn, a)) == 1
+    assert [(e.kind, e.created_at) for e in _events(conn, a)] == before
+
+    assert kb.archive_task(conn, wake) is True
+    kb.successor_recheck_pass(conn, trigger_task=b)
+    kb.successor_recheck_pass(conn, now=origin.created_at + BOUND_S + 1)
+    assert len(_wake_cards(conn, a)) == 1
+    assert [(e.kind, e.created_at) for e in _events(conn, a)] == before
+
+    # c3: an archived wake card made while A is pending still discharges (v1 already_woken would not)
+    a, b = _arm(conn, monkeypatch, wake_on=False)
+    pre = kb.create_task(
+        conn, title="[SUCCESSOR-WAKE] pre", assignee="coder", created_by="kanban-successor-guard",
+        idempotency_key=f"successor-wake:{a}",
+    )
+    assert kb.archive_task(conn, pre) is True
+    _finish(conn, b)
+    assert _rc_kinds(conn, a) == ["successor_recheck_discharged"]
+    assert _rc(conn, a)[0].payload["via"] == "wake_card"
+    assert len(_wake_cards(conn, a)) == 1
+
+    # c4: two connections racing on the same DB
+    a, b = _arm(conn, monkeypatch, wake_on=False)
+    conn.execute("UPDATE tasks SET status='done', completed_at=? WHERE id=?", (int(time.time()), b))
+    conn.commit()
+    with kbc.connect() as other:
+        kb.successor_recheck_pass(conn, trigger_task=b)
+        kb.successor_recheck_pass(other, trigger_task=b)
+    assert len(_wake_cards(conn, a)) == 1
+    assert _rc_kinds(conn, a) == ["successor_recheck_fired"]
+
+
+# 4: bound expiry
+def test_recheck_4_bound_expiry(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    origin = _origin_event(conn, a).created_at
+    kb.successor_recheck_pass(conn, now=origin + BOUND_S - 1)
+    assert _rc(conn, a) == [] and _wake_cards(conn, a) == []
+    kb.successor_recheck_pass(conn, now=origin + BOUND_S)
+    assert len(_wake_cards(conn, a)) == 1
+    fired = _rc(conn, a)[0]
+    assert fired.kind == "successor_recheck_fired" and fired.payload["trigger"] == "bound"
+    assert conn.execute("SELECT status FROM tasks WHERE id=?", (b,)).fetchone()["status"] == "running"
+
+    # custom bound honoured
+    a2, _b2 = _arm(conn, monkeypatch, wake_on=False)
+    _override_cfg(monkeypatch, recheck_bound_s=3600)
+    origin2 = _origin_event(conn, a2).created_at
+    kb.successor_recheck_pass(conn, now=origin2 + 3599)
+    assert _rc(conn, a2) == []
+    kb.successor_recheck_pass(conn, now=origin2 + 3600)
+    assert _rc_kinds(conn, a2) == ["successor_recheck_fired"]
+
+
+# 6: config states of each new key
+def test_recheck_6_config_states(conn, monkeypatch, caplog):
+    _wake_on(monkeypatch)
+    assert "recheck" not in kb._successor_guard_config()  # f3: absent key == ON
+    a, b = _arm(conn, monkeypatch, wake_on=False)
+    assert _origin_event(conn, a).payload["recheck_armed"] is True
+
+    # f1: recheck off -> exactly the v1 payload, nothing re-checked
+    _override_cfg(monkeypatch, recheck=False)
+    a1, b1 = _arm(conn, monkeypatch, wake_on=False)
+    assert set(_origin_event(conn, a1).payload) == {"reason", "queued", "matched"}
+    _finish(conn, b1)
+    assert _rc(conn, a1) == [] and _wake_cards(conn, a1) == []
+
+    # f2: armed on, flipped off before the drain -> no-op; flipped back on + bound expired -> fires
+    _override_cfg(monkeypatch, recheck=True)
+    a2, b2 = _arm(conn, monkeypatch, wake_on=False)
+    _override_cfg(monkeypatch, recheck=False)
+    _finish(conn, b2)
+    origin2 = _origin_event(conn, a2).created_at
+    kb.successor_recheck_pass(conn, now=origin2 + BOUND_S + 1)
+    assert _rc(conn, a2) == []
+    _override_cfg(monkeypatch, recheck=True)
+    kb.successor_recheck_pass(conn, now=origin2 + BOUND_S + 1)
+    assert _rc_kinds(conn, a2) == ["successor_recheck_fired"]
+
+    # f4: bound validation
+    assert kb._recheck_bound_s({}) == BOUND_S
+    assert kb._recheck_bound_s({"recheck_bound_s": 3600}) == 3600
+    for junk in ("junk", 0, -5):
+        caplog.clear()
+        with caplog.at_level("WARNING", logger=kb._log.name):
+            assert kb._recheck_bound_s({"recheck_bound_s": junk}) == BOUND_S
+        assert any("recheck_bound_s" in r.getMessage() for r in caplog.records)
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    real = DEFAULT_CONFIG["kanban"]["successor_guard"]
+    assert isinstance(real["recheck"], bool) and kb._recheck_bound_s(real) == real["recheck_bound_s"]
+
+    # f5: wake off -> pass no-op even with an armed event present
+    _override_cfg(monkeypatch, recheck=True)
+    a5, b5 = _arm(conn, monkeypatch, wake_on=False)
+    _override_cfg(monkeypatch, wake=False)
+    _finish(conn, b5)
+    kb.successor_recheck_pass(conn, now=_origin_event(conn, a5).created_at + BOUND_S + 1)
+    assert _rc(conn, a5) == [] and _wake_cards(conn, a5) == []
+
+
+# 7: deferral while fresh work remains; wake cards do not defer
+def test_recheck_7_deferral_and_wake_card_filter(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    d = _create(conn, title="fresh follow-on work", body="plain")
+    _finish(conn, b)
+    kinds = _rc(conn, a)
+    assert [e.kind for e in kinds] == ["successor_recheck_deferred"]
+    assert kinds[0].payload["trigger"] == "drained" and kinds[0].payload["queued"] == [d]
+    assert _wake_cards(conn, a) == []
+    _finish(conn, d)
+    assert _rc_kinds(conn, a) == ["successor_recheck_deferred", "successor_recheck_fired"]
+    assert _rc(conn, a)[-1].payload["trigger"] == "drained"
+    assert len(_wake_cards(conn, a)) == 1
+
+    # a queued [SUCCESSOR-WAKE] card (created after arming) does not defer
+    conn.execute("UPDATE tasks SET status='done' WHERE created_by='kanban-successor-guard'")
+    conn.commit()
+    a2, b2 = _arm(conn, monkeypatch, wake_on=False)
+    kb.create_task(
+        conn, title="[SUCCESSOR-WAKE] other", assignee="coder", created_by="kanban-successor-guard",
+        idempotency_key="successor-wake:t_other",
+    )
+    _finish(conn, b2)
+    assert _rc_kinds(conn, a2) == ["successor_recheck_fired"]
+
+
+# 8: batching
+def test_recheck_8_batching(conn, monkeypatch):
+    _wake_on(monkeypatch)
+    b = _make_running(conn)
+    cards = []
+    for i in range(12):
+        a = _create(conn, title=f"armed {i}", body="plain")
+        assert kb.complete_task(conn, a, summary=f"Next step {i} remains") is True
+        cards.append(a)
+    base = int(time.time()) - 100
+    for i, a in enumerate(cards):  # strictly increasing origin_at
+        conn.execute(
+            "UPDATE task_events SET created_at=? WHERE task_id=? AND kind='successor_wake_skipped'",
+            (base + i, a),
+        )
+    conn.commit()
+    unrelated = _create(conn, title="unrelated", body="plain")
+    # Make unrelated not count as fresh queued for the first drain pass (it would
+    # otherwise defer the re-check via idle-queue check). It still triggers the
+    # overflow drain on its own completion.
+    conn.execute("UPDATE tasks SET created_at=? WHERE id=?", (base - 50000, unrelated))
+    conn.commit()
+
+    _finish(conn, b)
+    for a in cards[:10]:
+        assert _rc_kinds(conn, a) == ["successor_recheck_fired"]
+    for a in cards[10:]:
+        evs = _rc(conn, a)
+        assert [e.kind for e in evs] == ["successor_recheck_deferred"]
+        assert evs[0].payload["trigger"] == "overflow" and evs[0].payload["queued"] == []
+        assert _wake_cards(conn, a) == []
+
+    _finish(conn, unrelated)
+    for a in cards[10:]:
+        assert _rc_kinds(conn, a) == ["successor_recheck_deferred", "successor_recheck_fired"]
+    assert all(len(_wake_cards(conn, a)) == 1 for a in cards)
+    total = conn.execute("SELECT count(*) AS c FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()["c"]
+    assert total == 12
+
+    counts = [len(_events(conn, a)) for a in cards]
+    kb.successor_recheck_pass(conn, now=int(time.time()) + BOUND_S + 1)
+    assert [len(_events(conn, a)) for a in cards] == counts
+
+
+# 9: source states
+def test_recheck_9_source_states(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    assert kb.archive_task(conn, a) is True
+    _finish(conn, b)
+    assert _rc(conn, a)[0].kind == "successor_recheck_skipped"
+    assert _rc(conn, a)[0].payload["reason"] == "source_archived"
+    assert _wake_cards(conn, a) == []
+
+    a2, b2 = _arm(conn, monkeypatch, wake_on=False)
+    conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (a2,))
+    conn.commit()
+    _finish(conn, b2)
+    assert _rc(conn, a2)[0].kind == "successor_recheck_skipped"
+    assert _rc(conn, a2)[0].payload["reason"] == "source_not_done"
+    assert _wake_cards(conn, a2) == []
+
+
+# 10: unroutable
+def test_recheck_10_unroutable(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    _override_cfg(monkeypatch, routers={"default": "ghost-profile"})
+    _finish(conn, b)
+    assert _rc_kinds(conn, a) == ["successor_recheck_unroutable"]
+    assert not conn.execute("SELECT 1 FROM tasks WHERE created_by='kanban-successor-guard'").fetchone()
+    kb.successor_recheck_pass(conn, trigger_task=b)
+    kb.successor_recheck_pass(conn, now=_origin_event(conn, a).created_at + BOUND_S + 1)
+    assert _rc_kinds(conn, a) == ["successor_recheck_unroutable"]
+
+
+# 11: fail-open, error backoff and cap
+def test_recheck_11_fail_open_and_error_backoff(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(kb, "_successor_recheck_one", boom)
+    assert kb.complete_task(conn, b, summary="finished, nothing further") is True
+    assert conn.execute("SELECT status FROM tasks WHERE id=?", (b,)).fetchone()["status"] == "done"
+    errs = _rc(conn, a)
+    assert [e.kind for e in errs] == ["successor_recheck_error"]
+    assert errs[0].payload["attempt"] == 1 and errs[0].payload["final"] is False
+
+    kb.successor_recheck_pass(conn)
+    assert len(_rc(conn, a)) == 1  # within backoff
+
+    kb.successor_recheck_pass(conn, now=errs[-1].created_at + 901)
+    assert [e.payload["attempt"] for e in _rc(conn, a)] == [1, 2]
+    kb.successor_recheck_pass(conn, now=_rc(conn, a)[-1].created_at + 901)
+    evs = _rc(conn, a)
+    assert [e.payload["attempt"] for e in evs] == [1, 2, 3] and evs[-1].payload["final"] is True
+    kb.successor_recheck_pass(conn, now=evs[-1].created_at + 5000)
+    assert len(_rc(conn, a)) == 3
+
+    # archive_task and block_task keep their return values with a failing evaluator
+    a2, b2 = _arm(conn, monkeypatch, wake_on=False)
+    assert kb.archive_task(conn, b2) is True
+    assert _rc(conn, a2)[0].kind == "successor_recheck_error"
+    a3, b3 = _arm(conn, monkeypatch, wake_on=False)
+    assert kb.block_task(conn, b3, reason="need input", kind="needs_input") is True
+    assert _rc(conn, a3)[0].kind == "successor_recheck_error"
+
+
+# 12: hook coverage
+def test_recheck_12_hooks_fire_from_archive_and_block(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    assert kb.archive_task(conn, b) is True
+    assert _rc_kinds(conn, a) == ["successor_recheck_fired"]
+
+    conn.execute("UPDATE tasks SET status='done' WHERE created_by='kanban-successor-guard'")
+    conn.commit()
+    a2, b2 = _arm(conn, monkeypatch, wake_on=False)
+    assert kb.block_task(conn, b2, reason="need input", kind="needs_input") is True
+    assert conn.execute("SELECT status FROM tasks WHERE id=?", (b2,)).fetchone()["status"] not in kb._QUEUED_STATUSES
+    assert _rc_kinds(conn, a2) == ["successor_recheck_fired"]
+
+
+# 13: no backfill of unarmed v1 skips
+def test_recheck_13_unarmed_v1_skip_is_ignored(conn, monkeypatch):
+    _wake_on(monkeypatch)
+    b = _make_running(conn)
+    a = _create(conn, title="legacy", body="plain")
+    _override_cfg(monkeypatch, recheck=False)
+    assert kb.complete_task(conn, a, summary="Next step is X") is True
+    _override_cfg(monkeypatch, recheck=True)
+    assert set(_origin_event(conn, a).payload) == {"reason", "queued", "matched"}
+    _finish(conn, b)
+    before = len(_events(conn, a))
+    kb.successor_recheck_pass(conn, trigger_task=b)
+    kb.successor_recheck_pass(conn, now=_origin_event(conn, a).created_at + BOUND_S + 1)
+    assert len(_events(conn, a)) == before and _rc(conn, a) == []
+    assert _wake_cards(conn, a) == []
+
+
+# 14: mutation proof — without the transition hook, case 1's assertions go red
+def test_recheck_14_mutation_proof_hook_is_load_bearing(conn, monkeypatch):
+    a, b = _arm(conn, monkeypatch)
+    real_pass = kb.successor_recheck_pass
+    monkeypatch.setattr(kb, "successor_recheck_pass", lambda *args, **kwargs: {"outcomes": {}})
+    _finish(conn, b)
+    # case 1 asserts exactly one wake card and a fired event on A; with the hook gone neither exists
+    assert _wake_cards(conn, a) == []
+    assert _rc(conn, a) == []
+    # un-mutated, the bound backstop still recovers the orphan
+    monkeypatch.setattr(kb, "successor_recheck_pass", real_pass)
+    real_pass(conn, now=_origin_event(conn, a).created_at + BOUND_S + 1)
+    assert len(_wake_cards(conn, a)) == 1

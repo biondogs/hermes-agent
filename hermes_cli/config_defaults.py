@@ -1929,11 +1929,15 @@ DEFAULT_CONFIG = {
         # matches `wake_patterns` and nothing was discharged, queue one [SUCCESSOR-WAKE] routing card
         # (assignee = routers[<board>], else kanban.orchestrator_profile), skipped while fresh work
         # (created/started within `fresh_window_s`) is queued unless `wake_require_idle_queue` is false.
+        # `recheck`: arm those suppressed wakes and re-test them when the queued cards drain (next
+        # complete/archive/block) or `recheck_bound_s` after the first suppression, whichever is first.
         "successor_guard": {
             "gate": True,
             "wake": False,
             "wake_require_idle_queue": True,
             "fresh_window_s": 21600,
+            "recheck": True,
+            "recheck_bound_s": 21600,
             "wake_patterns": [
                 r"\bnext (gap|step|card|peel|phase|layer|run)\b",
                 r"\bsuccessor\b",

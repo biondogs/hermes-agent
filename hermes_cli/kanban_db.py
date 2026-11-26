@@ -2927,16 +2927,21 @@ def _successor_wake_assignee(cfg: dict, board: str) -> Optional[str]:
     return name if name and profile_exists(name) else None
 
 
-def _successor_wake_body(task: Any, summary: Optional[str], result: Optional[str], matched: str, metadata: Any) -> str:
+def _successor_wake_body(
+    task: Any, summary: Optional[str], result: Optional[str], matched: str, metadata: Any,
+    deferred: Optional[str] = None,
+) -> str:
     tid = task["id"]
     keys = sorted(metadata) if isinstance(metadata, dict) else []
+    deferred_line = f"- Deferred: {deferred}\n" if deferred else ""
     return (
         f"## CONTEXT\n"
         f"Card {tid} ({task['title']}) was completed without a successor card, but its completion "
         f"text names a next step.\n"
         f"- Summary: {(summary or result or '').strip() or '(none)'}\n"
         f"- Matched pattern: `{matched}`\n"
-        f"- Metadata keys: {', '.join(keys) or '(none)'}\n\n"
+        f"- Metadata keys: {', '.join(keys) or '(none)'}\n"
+        f"{deferred_line}\n"
         f"## OBJECTIVE\nRoute the next step named by {tid}.\n\n"
         f"## ACCEPTANCE\nEither `kanban_create` the successor with the right specialist and "
         f"`parents=[\"{tid}\"]` and list it in `created_cards`, or close with "
@@ -2996,7 +3001,16 @@ def _maybe_wake_unguarded(conn, task_id, run_id, summary, result, metadata, veri
     if cfg.get("wake_require_idle_queue", True):
         queued = _successor_fresh_queued(conn, task_id, int(cfg.get("fresh_window_s", 21600)), int(time.time()))
         if queued:
-            return skip("fresh_work_queued", queued=queued, matched=matched)
+            if not cfg.get("recheck", True):
+                return skip("fresh_work_queued", queued=queued, matched=matched)
+            try:
+                armed_board = get_current_board()
+            except Exception:
+                armed_board = None
+            return skip(
+                "fresh_work_queued", queued=queued, matched=matched, recheck_armed=True,
+                board=armed_board, recheck_due_by=int(time.time()) + _recheck_bound_s(cfg),
+            )
     board = get_current_board()
     assignee = _successor_wake_assignee(cfg, board)
     if assignee is None:
@@ -3009,6 +3023,295 @@ def _maybe_wake_unguarded(conn, task_id, run_id, summary, result, metadata, veri
         parents=[task_id], idempotency_key=key,
     )
     _successor_wake_event(conn, task_id, run_id, "successor_wake_fired", {"wake_task": wake_id, "matched": matched})
+
+
+# --- deferred re-check of ``fresh_work_queued`` skips ---------------------------
+#
+# State lives only in ``task_events`` of the skipped card (no schema): an armed
+# skip, ``successor_recheck_deferred`` or a non-final ``successor_recheck_error``
+# is "pending". Design: docs/SUCCESSOR-GUARD-RECHECK-DESIGN-2026-11-26.md.
+
+_RECHECK_HORIZON_S = 604800
+_RECHECK_BATCH = 10
+_RECHECK_ERROR_BACKOFF_S = 900
+_RECHECK_MAX_ERRORS = 3
+_RECHECK_DEFAULT_BOUND_S = 21600
+_SUCCESSOR_DECISION_KINDS = (
+    "successor_wake_fired", "successor_wake_skipped", "successor_wake_unroutable",
+    "successor_recheck_deferred", "successor_recheck_fired", "successor_recheck_discharged",
+    "successor_recheck_skipped", "successor_recheck_unroutable", "successor_recheck_error",
+)
+
+
+def _recheck_bound_s(cfg: dict) -> int:
+    raw = cfg.get("recheck_bound_s", _RECHECK_DEFAULT_BOUND_S)
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    _log.warning("successor_guard: invalid recheck_bound_s %r, using %d", raw, _RECHECK_DEFAULT_BOUND_S)
+    return _RECHECK_DEFAULT_BOUND_S
+
+
+def _event_payload(raw: Any) -> dict:
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_armed_skip(kind: str, payload: dict) -> bool:
+    return (
+        kind == "successor_wake_skipped" and payload.get("reason") == "fresh_work_queued"
+        and payload.get("recheck_armed") is True
+    )
+
+
+def _successor_latest_decision(conn: sqlite3.Connection, task_id: str) -> Optional[dict]:
+    """Pending state of ``task_id`` derived from its decision events, or None when it has none.
+
+    Keys: ``kind``/``created_at`` of the newest decision event, ``pending``, ``queued`` (the
+    watch set W of the newest armed/deferred event), ``origin_at``/``board``/``matched``/
+    ``original_queued`` from the newest armed skip, ``attempt`` (error count of a trailing error).
+    """
+    marks = ",".join("?" * len(_SUCCESSOR_DECISION_KINDS))
+    rows = conn.execute(
+        f"SELECT kind, payload, created_at FROM task_events WHERE task_id = ? AND kind IN ({marks}) "
+        f"ORDER BY id DESC",
+        (task_id, *_SUCCESSOR_DECISION_KINDS),
+    ).fetchall()
+    if not rows:
+        return None
+    newest = rows[0]
+    payload = _event_payload(newest["payload"])
+    kind = newest["kind"]
+    pending = (
+        _is_armed_skip(kind, payload)
+        or kind == "successor_recheck_deferred"
+        or (kind == "successor_recheck_error" and payload.get("final") is not True)
+    )
+    state: dict = {
+        "kind": kind, "created_at": newest["created_at"], "pending": pending, "queued": [],
+        "origin_at": None, "board": None, "matched": "", "original_queued": [],
+        "attempt": int(payload.get("attempt") or 0) if kind == "successor_recheck_error" else 0,
+    }
+    watch_found = False
+    for row in rows:
+        p = _event_payload(row["payload"])
+        armed = _is_armed_skip(row["kind"], p)
+        if not watch_found and (armed or row["kind"] == "successor_recheck_deferred"):
+            state["queued"] = [str(q) for q in p.get("queued") or []]
+            watch_found = True
+        if armed:
+            state["origin_at"] = row["created_at"]
+            state["board"] = p.get("board")
+            state["matched"] = p.get("matched") or ""
+            state["original_queued"] = [str(q) for q in p.get("queued") or []]
+            break
+    return state
+
+
+def _successor_recheck_candidates(conn: sqlite3.Connection, now: int) -> list[dict]:
+    """Cards with a pending armed skip, oldest ``origin_at`` first; error-backoff cards are dropped.
+
+    No status filter: a card reopened after its completion must still reach the
+    ``source_not_done`` terminal event instead of staying pending forever."""
+    rows = conn.execute(
+        "SELECT t.id FROM tasks t WHERE t.completed_at >= ? AND EXISTS ("
+        "SELECT 1 FROM task_events e WHERE e.task_id = t.id AND e.kind = 'successor_wake_skipped' "
+        "AND e.payload LIKE '%fresh_work_queued%') ORDER BY t.completed_at",
+        (now - _RECHECK_HORIZON_S,),
+    ).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        state = _successor_latest_decision(conn, row["id"])
+        if state is None or not state["pending"] or state["origin_at"] is None:
+            continue
+        if state["kind"] == "successor_recheck_error" and now - state["created_at"] < _RECHECK_ERROR_BACKOFF_S:
+            continue
+        out.append({"id": row["id"], "state": state})
+    out.sort(key=lambda c: c["state"]["origin_at"])
+    return out
+
+
+def _queued_ids_drained(conn: sqlite3.Connection, ids: list[str]) -> bool:
+    ids_marks = ",".join("?" * len(ids))
+    live_marks = ",".join("?" * len(_QUEUED_STATUSES))
+    return conn.execute(
+        f"SELECT 1 FROM tasks WHERE id IN ({ids_marks}) AND status IN ({live_marks}) LIMIT 1",
+        (*ids, *_QUEUED_STATUSES),
+    ).fetchone() is None
+
+
+def _recheck_due_trigger(
+    conn: sqlite3.Connection, state: dict, trigger_task: Optional[str], now: int, bound_s: int,
+) -> Optional[str]:
+    """``"bound"``, ``"drained"`` or None (not due). An empty watch set (overflow carry) and a
+    retry-eligible error are due on every pass."""
+    if now >= state["origin_at"] + bound_s:
+        return "bound"
+    if state["kind"] == "successor_recheck_error" or not state["queued"]:
+        return "drained"
+    if trigger_task in state["queued"] and _queued_ids_drained(conn, state["queued"]):
+        return "drained"
+    return None
+
+
+def _successor_recheck_one(
+    conn: sqlite3.Connection, task_id: str, *, cfg: dict, trigger_task: Optional[str], now: int, bound_s: int,
+) -> Optional[str]:
+    """Decide one due candidate in one IMMEDIATE txn (design D5); returns the outcome event kind,
+    or None when another process already decided it."""
+    armed = _successor_latest_decision(conn, task_id) or {}
+    board = armed.get("board") or get_current_board()
+    assignee = _successor_wake_assignee(cfg, board)
+    with write_txn(conn):
+        state = _successor_latest_decision(conn, task_id)
+        if state is None or not state["pending"] or state["origin_at"] is None:
+            return None
+        trigger = _recheck_due_trigger(conn, state, trigger_task, now, bound_s) or "drained"
+        base = {"origin_at": state["origin_at"], "trigger": trigger}
+        waited = max(0, now - state["origin_at"])
+
+        def finish(kind: str, payload: dict) -> str:
+            _append_event(conn, task_id, kind, payload)
+            return kind
+
+        task = conn.execute(
+            "SELECT id, status, title, priority, created_by, result FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if task is None:
+            return None
+        if task["status"] == "archived":
+            return finish("successor_recheck_skipped", {"reason": "source_archived", **base})
+        if task["status"] != "done":
+            return finish("successor_recheck_skipped", {"reason": "source_not_done", **base})
+        if task["created_by"] == _SUCCESSOR_WAKE_CREATOR or (task["title"] or "").startswith(_SUCCESSOR_WAKE_TITLE_PREFIX):
+            return finish("successor_recheck_skipped", {"reason": "recursion_guard", **base})
+
+        discharged = {"origin_at": state["origin_at"], "waited_s": waited, "trigger": trigger}
+        child = conn.execute(
+            "SELECT c.id FROM task_links l JOIN tasks c ON c.id = l.child_id "
+            "WHERE l.parent_id = ? AND c.status != 'archived' LIMIT 1", (task_id,),
+        ).fetchone()
+        if child is not None:
+            return finish("successor_recheck_discharged", {"via": "child", "card": child["id"], **discharged})
+        completed = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'completed' ORDER BY id DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if completed is not None and _event_payload(completed["payload"]).get("verified_cards"):
+            return finish("successor_recheck_discharged", {"via": "created_cards", **discharged})
+        run = conn.execute(
+            "SELECT summary, metadata FROM task_runs WHERE task_id = ? AND outcome = 'completed' "
+            "ORDER BY id DESC LIMIT 1", (task_id,),
+        ).fetchone()
+        metadata = _event_payload(run["metadata"]) if run is not None else {}
+        summary = run["summary"] if run is not None else None
+        if _successor_waiver_reason(metadata):
+            return finish("successor_recheck_discharged", {"via": "waiver", **discharged})
+        key = f"successor-wake:{task_id}"
+        woke = conn.execute("SELECT id FROM tasks WHERE idempotency_key = ? LIMIT 1", (key,)).fetchone()
+        if woke is not None:
+            return finish("successor_recheck_discharged", {"via": "wake_card", "card": woke["id"], **discharged})
+
+        if cfg.get("wake_require_idle_queue", True) and trigger != "bound":
+            queued = _successor_fresh_queued(conn, task_id, int(cfg.get("fresh_window_s", 21600)), now)
+            if queued:
+                marks = ",".join("?" * len(queued))
+                wake_ids = {r["id"] for r in conn.execute(
+                    f"SELECT id FROM tasks WHERE id IN ({marks}) AND created_by = ?",
+                    (*queued, _SUCCESSOR_WAKE_CREATOR),
+                )}
+                queued = [q for q in queued if q not in wake_ids]
+            if queued:
+                return finish("successor_recheck_deferred", {
+                    "trigger": "drained", "queued": queued, "origin_at": state["origin_at"],
+                    "matched": state["matched"],
+                })
+
+        if assignee is None:
+            return finish("successor_recheck_unroutable", {
+                "board": board, "matched": state["matched"], "origin_at": state["origin_at"],
+            })
+        origin_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(state["origin_at"]))
+        deferred = (
+            f"wake suppressed at {origin_iso} because fresh work was queued "
+            f"({', '.join(state['original_queued']) or 'none recorded'}); "
+            f"re-checked on {trigger} after {waited}s."
+        )
+        wake_id = create_task(
+            conn, title=f"{_SUCCESSOR_WAKE_TITLE_PREFIX} {(task['title'] or '')[:80]}",
+            body=_successor_wake_body(task, summary, task["result"], state["matched"], metadata, deferred=deferred),
+            assignee=assignee, created_by=_SUCCESSOR_WAKE_CREATOR, priority=task["priority"] or 0,
+            parents=[task_id], idempotency_key=key,
+        )
+        return finish("successor_recheck_fired", {
+            "wake_task": wake_id, "matched": state["matched"], "trigger": trigger,
+            "origin_at": state["origin_at"], "waited_s": waited,
+        })
+
+
+def _successor_recheck_overflow(conn: sqlite3.Connection, task_id: str, state: dict) -> Optional[str]:
+    """Carry a drain-due candidate past the batch cap: an empty watch set makes it due on the next pass."""
+    with write_txn(conn):
+        latest = _successor_latest_decision(conn, task_id)
+        if latest is None or not latest["pending"]:
+            return None
+        _append_event(conn, task_id, "successor_recheck_deferred", {
+            "trigger": "overflow", "queued": [], "origin_at": state["origin_at"], "matched": state["matched"],
+        })
+    return "successor_recheck_deferred"
+
+
+def _successor_recheck_failed(conn: sqlite3.Connection, task_id: str, exc: Exception) -> None:
+    attempt = int((_successor_latest_decision(conn, task_id) or {}).get("attempt") or 0) + 1
+    with write_txn(conn):
+        _append_event(conn, task_id, "successor_recheck_error", {
+            "error": str(exc)[:200], "attempt": attempt, "final": attempt >= _RECHECK_MAX_ERRORS,
+        })
+
+
+def successor_recheck_pass(
+    conn: sqlite3.Connection, *, trigger_task: Optional[str] = None, now: Optional[int] = None,
+) -> dict:
+    """Re-run the wake decision for armed ``fresh_work_queued`` skips that are now due; never raises.
+
+    Called post-commit from ``complete_task`` / ``archive_task`` / ``block_task``. Returns
+    ``{"outcomes": {task_id: event_kind}}`` for the candidates it decided."""
+    outcomes: dict[str, str] = {}
+    try:
+        cfg = _successor_guard_config()
+        if not (cfg.get("wake", False) and cfg.get("recheck", True)):
+            return {"outcomes": outcomes}
+        now = int(time.time()) if now is None else int(now)
+        bound_s = _recheck_bound_s(cfg)
+        due = []
+        for cand in _successor_recheck_candidates(conn, now):
+            trigger = _recheck_due_trigger(conn, cand["state"], trigger_task, now, bound_s)
+            if trigger is not None:
+                due.append((cand, trigger))
+        for index, (cand, trigger) in enumerate(due):
+            tid = cand["id"]
+            try:
+                if index < _RECHECK_BATCH:
+                    kind = _successor_recheck_one(
+                        conn, tid, cfg=cfg, trigger_task=trigger_task, now=now, bound_s=bound_s,
+                    )
+                elif trigger == "drained" and cand["state"]["queued"]:
+                    kind = _successor_recheck_overflow(conn, tid, cand["state"])
+                else:
+                    continue
+                if kind is not None:
+                    outcomes[tid] = kind
+            except Exception as exc:
+                _log.warning("successor_guard recheck failed for %s: %s", tid, exc, exc_info=True)
+                try:
+                    _successor_recheck_failed(conn, tid, exc)
+                except Exception:
+                    _log.warning("successor_guard recheck error event failed for %s", tid, exc_info=True)
+    except Exception as exc:
+        _log.warning("successor_guard recheck pass failed: %s", exc, exc_info=True)
+    return {"outcomes": outcomes}
 
 
 def complete_task(
@@ -3122,6 +3425,7 @@ def complete_task(
     # Success wipes the breaker counter (history stays on the event log).
     _clear_failure_counter(conn, task_id)
     recompute_ready(conn)  # separate txn so children see ``done``
+    successor_recheck_pass(conn, trigger_task=task_id)
     _cleanup_workspace(conn, task_id)
     _done_task = get_task(conn, task_id)
     if fire_lifecycle_hook:
@@ -3596,6 +3900,7 @@ def block_task(
         )
         _append_event(conn, task_id, event_kind, payload, run_id=run_id)
         blocked_task = get_task(conn, task_id)
+    successor_recheck_pass(conn, trigger_task=task_id)
     _fire_task_hook("kanban_task_blocked", blocked_task, task_id, run_id, reason=reason)
     return True
 
@@ -4389,6 +4694,7 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
             _append_event(conn, task_id, "archive_worker_termination", termination, run_id=run_id)
     # ``archived`` parents no longer block children; promote them now.
     recompute_ready(conn)
+    successor_recheck_pass(conn, trigger_task=task_id)
     # Reap the workspace on archive too (never-completed tasks kept it forever).
     _cleanup_workspace(conn, task_id)
     return True

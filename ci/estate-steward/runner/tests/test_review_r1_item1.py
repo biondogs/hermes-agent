@@ -179,6 +179,9 @@ class LimitStopsTheTurnTest(RunnerCase):
         self._set_env({"FAKE_IGNORE_TERM": "1"})     # the stop takes a grace period
         seen = {"free_while_alive": 0, "samples_alive": 0}
         done = threading.Event()
+        # the launcher's lock is in its own folder now (not under control/)
+        launcher_mod.use_launcher_dir(self.paths, launcher_mod.load_config())
+        os.makedirs(self.paths.launcher_dir, exist_ok=True)
 
         def watch():
             while not done.is_set():

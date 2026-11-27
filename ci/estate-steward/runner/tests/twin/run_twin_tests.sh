@@ -88,7 +88,7 @@ STEWARD-RIG-STEPS: $steps" \
         set -e
     done
     echo "--- launcher-runs.jsonl, the run's session log, the heartbeat" >> "$log"
-    docker exec "$CONTAINER" sh -c 'cat /tmp/runner-twin/estate/steward/control/launcher-runs.jsonl; for f in /tmp/runner-twin/estate/steward/control/launcher-runs/*.log; do echo "== $f"; cat "$f"; echo; done; echo "heartbeat-steward: $(cat /tmp/runner-twin/estate/steward/control/heartbeat-steward 2>/dev/null)"' >> "$log" 2>&1
+    docker exec "$CONTAINER" sh -c 'L=/tmp/runner-twin/steward-home/launcher; cat $L/launcher-runs.jsonl; for f in $L/runs/*.log; do echo "== $f"; cat "$f"; echo; done; echo "heartbeat-steward: $(cat /tmp/runner-twin/estate/steward/control/heartbeat-steward 2>/dev/null)"; echo "control/ holds: $(ls /tmp/runner-twin/estate/steward/control | tr "\n" " ")"' >> "$log" 2>&1
     grep -q '"outcome":"ok"' "$log" || rc=1
     grep -q 'tick 2 exit=0' "$log" || rc=1
     grep -q 'idle: no events waiting' "$log" || rc=1
@@ -97,8 +97,9 @@ STEWARD-RIG-STEPS: $steps" \
     return $rc
 }
 
-# Two accounts (review round 2, items C and H). Starts as root inside the twin
-# only to become uid 1000 (the estate account) and uid 1001 (a second account).
+# Two accounts (review round 2, items C and H; the account ruling: U3). Starts as
+# root inside the twin only to become uid 1000 (the estate account) and uid 1001
+# (a second account, the steward's).
 run_accounts () {
     local log="$OUT/runner-twin-accounts-$STAMP.log"
     {
@@ -111,7 +112,7 @@ run_accounts () {
     docker exec "$CONTAINER" rm -rf /opt/twin-runner /tmp/runner-twin-accounts
     docker cp "$SRC" "$CONTAINER:/opt/twin-runner"
     set +e
-    docker exec -e RUNNER_SRC=/opt/twin-runner "$CONTAINER" \
+    docker exec -e RUNNER_SRC=/opt/twin-runner -e HERMES_SRC=/opt/twin/hermes-agent "$CONTAINER" \
         python3 /opt/twin-runner/tests/twin/twin_accounts.py >> "$log" 2>&1
     local rc=$?
     set -e

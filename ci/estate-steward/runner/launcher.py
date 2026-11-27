@@ -9,7 +9,8 @@ fixed by the orchestrator ruling on t_b0a81554 / spike t_9b395c29):
   * run mode: ``HERMES_HOME=<steward home> HERMES_KANBAN_HOME=<estate home>
     hermes -z "<prompt>"`` — never ``hermes -p estate-steward -z``, never
     ``gateway.standalone``;
-  * one run at a time: an flock on control/launcher.lock held for the child's life;
+  * one run at a time: an flock on launcher.lock in the launcher's own folder
+    (<steward home>/launcher by default), held for the child's life;
   * a run that passes the limit (default 900 s, env STEWARD_RUN_LIMIT_S for tests)
     is stopped: the client (whole process group) and every gateway process of the
     steward's own Hermes home, where the turn really runs (TERM, then KILL after a
@@ -24,8 +25,17 @@ fixed by the orchestrator ruling on t_b0a81554 / spike t_9b395c29):
     steward home is up that this launcher cannot vouch for (one it did not start
     itself after a passed check, or one started under other plugin files or
     settings); or when control/mode.json is unreadable/malformed;
-  * writes control/heartbeat-steward (epoch seconds as text) after every run, and
-    appends a run record to control/launcher-runs.jsonl;
+  * a run that ends before its limit in any way but ok (failed, exit 3, client
+    killed from outside) has the gateway processes of the steward's own home
+    stopped in the same way, with the lock held; so has a run whose launcher ended
+    without recording it, at the next tick;
+  * runs under the steward's own account (it must own the daemon it stops). The
+    only file it writes under control/ is heartbeat-steward (epoch seconds as
+    text), after every run, failed ones included: it means "the launcher is
+    alive". Its lock, trigger state, run records (launcher-runs.jsonl) and run
+    logs are in its own folder; every run that does not end ok also gets a record
+    in the long-job shape the collector's job-failed check reads
+    (<launcher folder>/jobs/steward-launcher/<run>/exit);
   * a headless run that exits 3 (approval prompt reached; "Input required; detached
     without cancelling") is recorded as a failed run;
   * a launch that fails (command missing, not executable) is recorded as
@@ -72,7 +82,11 @@ DEFAULTS = {
     "preflight_timeout_s": 60,
     "retry_first_s": 45,         # wait after a run that did not end ok ...
     "retry_max_s": 900,          # ... doubling up to this
+    "launcher_dir": "",          # the launcher's own files ("" = <steward home>/launcher)
+    "job_records_dir": "",       # failed-run records for the collector ("" = <launcher dir>/jobs)
+    "job_keep_s": 3 * 86400,     # failed-run records older than this are removed
 }
+JOB_OWNER = "steward-launcher"   # <job_records_dir>/steward-launcher/<run>/exit
 
 
 def load_config():
@@ -95,7 +109,30 @@ def load_config():
         cfg["kill_grace_s"] = float(os.environ["STEWARD_KILL_GRACE_S"])
     if os.environ.get("STEWARD_PREFLIGHT_PYTHON", "").strip():
         cfg["preflight_python"] = os.environ["STEWARD_PREFLIGHT_PYTHON"].strip()
+    if os.environ.get("STEWARD_LAUNCHER_DIR", "").strip():
+        cfg["launcher_dir"] = os.environ["STEWARD_LAUNCHER_DIR"].strip()
+    if os.environ.get("STEWARD_JOB_RECORDS_DIR", "").strip():
+        cfg["job_records_dir"] = os.environ["STEWARD_JOB_RECORDS_DIR"].strip()
     return cfg
+
+
+def launcher_dir(cfg):
+    """The launcher's own folder: lock, trigger state, run records, run logs. Not
+    under control/ (the launcher's account may not write there). "" when neither
+    it nor a steward home is configured."""
+    raw = str(cfg.get("launcher_dir") or "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    home = str(cfg.get("steward_home") or "").strip()
+    if not home:
+        return ""
+    return os.path.join(os.path.abspath(os.path.expanduser(home)), "launcher")
+
+
+def use_launcher_dir(paths, cfg):
+    jobs = str(cfg.get("job_records_dir") or "").strip()
+    return paths.set_launcher_dir(
+        launcher_dir(cfg), os.path.abspath(os.path.expanduser(jobs)) if jobs else None)
 
 
 def launch_env(paths, cfg):
@@ -584,6 +621,28 @@ def _signal_client(proc, sig):
             pass
 
 
+def stop_left_client(key, grace):
+    """Stop the client of a run whose launcher ended without recording it. key =
+    (pid, start time) as saved when the client was started; nothing is signalled
+    unless that same process is still there. The client leads its own process
+    group (it was started in a new session). True when it is gone."""
+    def send(sig):
+        if not _alive(key):
+            return
+        try:
+            os.killpg(key[0], sig)
+        except OSError:
+            try:
+                os.kill(key[0], sig)
+            except OSError:
+                pass
+    send(signal.SIGTERM)
+    if _wait_gone([key], grace):
+        send(signal.SIGKILL)
+        _wait_gone([key], grace)
+    return not _alive(key)
+
+
 # ------------------------------------------------------------------ lock / state
 class Lock:
     """flock held for the life of the run. A second launcher takes it non-blocking
@@ -592,6 +651,25 @@ class Lock:
     def __init__(self, path):
         self.path = path
         self.fh = None
+
+    def held(self):
+        """Whether another process holds the lock, without writing anything (the
+        file is opened for reading, so another account can ask). None when it
+        cannot be told."""
+        try:
+            fh = open(self.path)
+        except FileNotFoundError:
+            return False
+        except (OSError, TypeError):
+            return None
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return False
+        except OSError as exc:
+            return True if exc.errno in (errno.EAGAIN, errno.EACCES) else None
+        finally:
+            fh.close()
 
     def try_acquire(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -639,7 +717,7 @@ def hour_key(utc_dt=None):
 # ------------------------------------------------------------------ the run
 class Launcher:
     def __init__(self, paths, cfg, log=print):
-        self.paths = paths
+        self.paths = use_launcher_dir(paths, cfg)
         self.cfg = cfg
         self.log = log
 
@@ -704,11 +782,12 @@ class Launcher:
                     "after its idle time)" % key[0])
         return problems
 
-    def _vouch_after_run(self, fingerprint, killed):
+    def _vouch_after_run(self, fingerprint, stopped):
         """The vouched list after a run: daemons already vouched that are still up,
         plus those that appeared during this run (started after its checks passed).
-        A run stopped at its limit leaves none."""
-        if killed or not fingerprint:
+        A run whose daemon was stopped (at the limit, or because it did not end
+        ok) leaves none."""
+        if stopped or not fingerprint:
             return []
         home = real_home(launch_env(self.paths, self.cfg)["HERMES_HOME"])
         vouched = self.vouched()
@@ -719,9 +798,10 @@ class Launcher:
                 vouched=None):
         """Write the trigger state after an attempt. Only ``ok`` marks the events
         and the hour as swept; anything else leaves the trigger due and backs off.
-        ``stop_pending``: a run killed at its limit left gateway processes alive.
+        ``stop_pending``: a run that was stopped left gateway processes alive.
         ``vouched``: the new vouched-daemon list (None = leave it as it is)."""
         st = self.state()
+        st.pop("in_flight", None)                 # the run is recorded now
         st.update({"last_run_started": started, "last_reason": reason,
                    "last_outcome": outcome, "stop_pending": bool(stop_pending)})
         if vouched is not None:
@@ -735,6 +815,81 @@ class Launcher:
                        float(self.cfg.get("retry_max_s", 900)))
             st.update({"fail_streak": streak, "retry_after": int(time.time() + wait)})
         rc.atomic_write(self.paths.launcher_state, json.dumps(st))
+
+    def _job_record(self, record):
+        """A run that did not end ok, written where the collector's job-failed
+        check finds it (its long-job shape: <dir>/<owner>/<job>/exit holding
+        something other than 0), one folder per run. The heartbeat says the
+        launcher is alive; this says how its runs end. Never raises."""
+        if record.get("outcome") == "ok" or not self.paths.launcher_jobs:
+            return
+        base = os.path.join(self.paths.launcher_jobs, JOB_OWNER)
+        try:
+            os.makedirs(base, exist_ok=True)
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            job, n = os.path.join(base, stamp), 1
+            while os.path.exists(job):
+                n += 1
+                job = os.path.join(base, "%s-%d" % (stamp, n))
+            os.mkdir(job)
+            code = record.get("exit")
+            rc.atomic_write(os.path.join(job, "record.json"), json.dumps(record))
+            rc.atomic_write(os.path.join(job, "exit"), "%s %s\n" % (
+                code if isinstance(code, int) and code != 0 else "-", record["outcome"]))
+            for d in (self.paths.launcher_jobs, base, job):
+                os.chmod(d, 0o755)                # the collector's account reads them
+            keep = float(self.cfg.get("job_keep_s", 3 * 86400))
+            for name in os.listdir(base):
+                old = os.path.join(base, name)
+                if old != job and time.time() - os.path.getmtime(old) > keep:
+                    shutil.rmtree(old, ignore_errors=True)
+        except OSError as exc:
+            self.log("could not write the failed-run record under %s: %s"
+                     % (base, exc.strerror or exc))
+
+    def _stop_after(self, env):
+        return stop_home_gateways(env["HERMES_HOME"], float(self.cfg["kill_grace_s"]),
+                                  float(self.cfg.get("stop_settle_s", 30)))
+
+    @staticmethod
+    def _stop_fields(record, stop):
+        # the home's gateway processes stopped with the run, and any still alive
+        record["daemon_stopped"] = stop["stopped"]
+        record["daemon_left"] = stop["left"]
+        if stop.get("unreadable"):
+            # gateway processes of other accounts: not inspected, not stopped.
+            # "daemon_left: []" speaks for this account's processes only.
+            record["daemon_unreadable"] = stop["unreadable"]
+
+    def close_abandoned(self, flight, reason):
+        """A run whose launcher ended without recording it (killed, crashed, the
+        machine went down): its client may still be up and its turn may still be
+        running in the steward home's daemon, with no limit on it any more. It did
+        not end ok, so it is stopped like any such run (orchestrator ruling of
+        2026-11-27, item D): the client if it is still that process, then every
+        gateway process of the steward's own home. Called under the lock."""
+        env = launch_env(self.paths, self.cfg)
+        client_gone = True
+        try:
+            key = (int(flight["pid"]), str(flight["start"]))
+        except (KeyError, TypeError, ValueError):
+            key = None
+        if key:
+            client_gone = stop_left_client(key, float(self.cfg["kill_grace_s"]))
+        stop = self._stop_after(env)
+        if key and not client_gone:
+            stop["left"] = sorted(set(stop["left"]) | {key[0]})
+        record = {"started_at": flight.get("started_at"), "ended_at": rc.now_iso(),
+                  "reason": flight.get("reason") or reason, "exit": None,
+                  "outcome": "abandoned", "killed": True,
+                  "error": "the launcher that started this run ended without recording it",
+                  "log": flight.get("log")}
+        self._stop_fields(record, stop)
+        rc.append_jsonl(self.paths.launcher_runs, record)
+        self._job_record(record)
+        self._settle("abandoned", 0, None, flight.get("started_at"), record["reason"],
+                     stop_pending=bool(stop["left"]), vouched=[])
+        return record
 
     def run_once(self, reason, fingerprint=None):
         """Supervise one steward run to completion / kill. Returns the run record
@@ -767,8 +922,19 @@ class Launcher:
                           "error": "%s: %s" % (argv[0], exc.strerror or exc),
                           "run_limit_s": limit, "log": log_path}
                 rc.append_jsonl(self.paths.launcher_runs, record)
+                self._job_record(record)
                 self._settle(record["outcome"], offset, hour, started, reason)
                 return record
+            # Marked before anything else: if this launcher dies now, the next
+            # tick finds the mark and stops what this run left (close_abandoned).
+            info = _read_proc(proc.pid)
+            st = self.state()
+            st["in_flight"] = {"pid": proc.pid, "start": info[1] if info else "",
+                               "started_at": started, "reason": reason, "log": log_path}
+            try:
+                rc.atomic_write(self.paths.launcher_state, json.dumps(st))
+            except OSError:
+                pass
             deadline = time.monotonic() + limit
             while True:
                 try:
@@ -790,6 +956,14 @@ class Launcher:
                         # lock stays held throughout.
                         stop = stop_home_gateways(env["HERMES_HOME"], grace, settle)
                         break
+            if not killed and rc_code != 0:
+                # The client ended before the limit, but not with ok: it failed,
+                # met an approval prompt (exit 3, "detached without cancelling") or
+                # was killed from outside. The turn may still be running in the
+                # home's daemon. It is stopped exactly as at the limit, with the
+                # lock held (orchestrator ruling of 2026-11-27, review round 2
+                # item D: "at the limit and after any run that does not end ok").
+                stop = stop_home_gateways(env["HERMES_HOME"], grace, settle)
         if killed:
             outcome = "killed-at-limit"
         elif rc_code == 3:
@@ -802,27 +976,28 @@ class Launcher:
                   "exit": rc_code, "outcome": outcome, "killed": killed,
                   "run_limit_s": limit, "log": log_path}
         if stop is not None:
-            # the home's gateway processes stopped with the run, and any still alive
-            record["daemon_stopped"] = stop["stopped"]
-            record["daemon_left"] = stop["left"]
-            if stop.get("unreadable"):
-                # gateway processes of other accounts: not inspected, not stopped.
-                # "daemon_left: []" speaks for this account's processes only.
-                record["daemon_unreadable"] = stop["unreadable"]
+            self._stop_fields(record, stop)
         rc.append_jsonl(self.paths.launcher_runs, record)
+        self._job_record(record)
         self._settle(outcome, offset, hour, started, reason,
                      stop_pending=bool(stop and stop["left"]),
-                     vouched=self._vouch_after_run(fingerprint, killed))
+                     vouched=self._vouch_after_run(fingerprint, stop is not None))
         return record
 
     def tick(self):
         """One timer minute: run if due, under the lock, with the watchdog."""
-        self.paths.ensure()
+        if not self.paths.launcher_dir:
+            self.log("refused to start a run: no steward home is configured "
+                     "(steward_home in runner.json or STEWARD_HERMES_HOME)")
+            return 2
+        os.makedirs(self.paths.launcher_run_dir, exist_ok=True)
         reason = self.trigger_reason()
-        if reason is None:
+        # a run that was never recorded is dealt with whatever else is due
+        unrecorded = isinstance(self.state().get("in_flight"), dict)
+        if reason is None and not unrecorded:
             self.log("idle: no events waiting and the hour already swept")
             return 0
-        wait = self.retry_wait()
+        wait = 0 if unrecorded else self.retry_wait()
         if wait:
             self.log("due (%s) but waiting %d s before retrying: the last %d run(s) did "
                      "not end ok" % (reason, wait, int(self.state().get("fail_streak", 0))))
@@ -832,70 +1007,101 @@ class Launcher:
             self.log("another run is active (lock held by pid %s): skipping" % lock.pid())
             return 0
         lock.write_pid()
-        ran = False
+        self._ran = False
         try:
-            if self.state().get("stop_pending"):
-                # A run killed at its limit still had gateway processes alive when
-                # the launcher gave up. No new run beside them: try again first.
-                stop = stop_home_gateways(launch_env(self.paths, self.cfg)["HERMES_HOME"],
-                                          float(self.cfg["kill_grace_s"]),
-                                          float(self.cfg.get("stop_settle_s", 30)))
-                if stop["left"]:
-                    why = ("a run killed at its limit still has gateway processes of the "
-                           "steward home alive (pids %s)"
-                           % ", ".join(str(p) for p in stop["left"]))
-                    rc.append_jsonl(self.paths.launcher_runs,
-                                    {"at": rc.now_iso(), "reason": reason,
-                                     "outcome": "refused", "problems": [why]})
-                    self.log("refused to start a run: %s" % why)
-                    return 1
-                st = self.state()
-                st["stop_pending"] = False
-                rc.atomic_write(self.paths.launcher_state, json.dumps(st))
-            fingerprint = guard_fingerprint(self.cfg["steward_home"])
-            problems = guard_load_problems(self.cfg["steward_home"], self.cfg,
-                                           launch_env(self.paths, self.cfg))
-            if not problems:
-                if guard_fingerprint(self.cfg["steward_home"]) != fingerprint:
-                    problems.append("the guard plugin's files or the plugins settings "
-                                    "changed while they were being checked")
-                problems.extend(self.daemon_problems(fingerprint))
-            mode_problem = mode_read_problem(self.paths)
-            if mode_problem:
-                problems.append(mode_problem)
-            if problems:
+            code = self._tick_locked(reason)
+            # heartbeat after every run, the failed ones included: it means "the
+            # launcher is alive", not "runs succeed" (orchestrator ruling of
+            # 2026-11-27; how runs end is in the run records and the failed-run
+            # records the collector reads). A refusal or a failed launch is not a
+            # run.
+            if self._ran:
+                try:
+                    rc.write_heartbeat(self.paths.heartbeat_steward)
+                except OSError as exc:
+                    self.log("could not write control/heartbeat-steward: %s (this "
+                             "account must be granted that one file; it is not given "
+                             "the folder)" % (exc.strerror or exc))
+                    code = code or 1
+            return code
+        finally:
+            lock.release()        # the lock goes with the run
+
+    def _tick_locked(self, reason):
+        flight = self.state().get("in_flight")
+        if isinstance(flight, dict):
+            # The lock is free but a run was never recorded: its launcher ended
+            # under it. Stop what it left before anything else; the trigger
+            # stays due and the next tick starts a run.
+            record = self.close_abandoned(flight, reason)
+            self._ran = True
+            self.log("run finished: abandoned (the launcher that started it at %s "
+                     "ended without recording it); stopped what it left: %s"
+                     % (record.get("started_at"),
+                        ", ".join(str(p) for p in record["daemon_stopped"]) or "nothing"))
+            if record["daemon_left"]:
+                self.log("processes of that run are still alive (pids %s): no new "
+                         "run until they are gone"
+                         % ", ".join(str(p) for p in record["daemon_left"]))
+            return 1
+        if self.state().get("stop_pending"):
+            # A run that was stopped (at its limit, or because it did not end
+            # ok) still had gateway processes alive when the launcher gave up.
+            # No new run beside them: try again first.
+            stop = stop_home_gateways(launch_env(self.paths, self.cfg)["HERMES_HOME"],
+                                      float(self.cfg["kill_grace_s"]),
+                                      float(self.cfg.get("stop_settle_s", 30)))
+            if stop["left"]:
+                why = ("a run that was stopped still has gateway processes of the "
+                       "steward home alive (pids %s)"
+                       % ", ".join(str(p) for p in stop["left"]))
                 rc.append_jsonl(self.paths.launcher_runs,
                                 {"at": rc.now_iso(), "reason": reason,
-                                 "outcome": "refused", "problems": problems})
-                for p in problems:
-                    self.log("refused to start a run: %s" % p)
-                return 2
-            record = self.run_once(reason, fingerprint)
-            if record["outcome"] == "failed-to-launch":
-                self.log("failed to launch a run: %s (trigger kept, will retry)"
-                         % record["error"])
+                                 "outcome": "refused", "problems": [why]})
+                self.log("refused to start a run: %s" % why)
                 return 1
-            ran = True
-            self.log("run finished: %s (exit %s)" % (record["outcome"], record["exit"]))
-            if record.get("daemon_left"):
-                self.log("the run was killed at its limit but gateway processes of the "
-                         "steward home are still alive (pids %s): no new run until they "
-                         "are gone" % ", ".join(str(p) for p in record["daemon_left"]))
-                return 1
-            if record.get("daemon_unreadable"):
-                self.log("the run was killed at its limit; gateway processes of other "
-                         "accounts could not be inspected (pids %s), so it is not known "
-                         "whether one of them belongs to the steward home"
-                         % ", ".join(str(p) for p in record["daemon_unreadable"]))
-                return 1
-            return 0
-        finally:
-            # heartbeat after every run (design 3.7: the steward writes one after
-            # every run; the launcher is its hands); a refusal or a failed launch is
-            # not a run. The lock goes with the run: it is released here.
-            if ran:
-                rc.write_heartbeat(self.paths.heartbeat_steward)
-            lock.release()
+            st = self.state()
+            st["stop_pending"] = False
+            rc.atomic_write(self.paths.launcher_state, json.dumps(st))
+        fingerprint = guard_fingerprint(self.cfg["steward_home"])
+        problems = guard_load_problems(self.cfg["steward_home"], self.cfg,
+                                       launch_env(self.paths, self.cfg))
+        if not problems:
+            if guard_fingerprint(self.cfg["steward_home"]) != fingerprint:
+                problems.append("the guard plugin's files or the plugins settings "
+                                "changed while they were being checked")
+            problems.extend(self.daemon_problems(fingerprint))
+        mode_problem = mode_read_problem(self.paths)
+        if mode_problem:
+            problems.append(mode_problem)
+        if problems:
+            rc.append_jsonl(self.paths.launcher_runs,
+                            {"at": rc.now_iso(), "reason": reason,
+                             "outcome": "refused", "problems": problems})
+            for p in problems:
+                self.log("refused to start a run: %s" % p)
+            return 2
+        record = self.run_once(reason, fingerprint)
+        if record["outcome"] == "failed-to-launch":
+            self.log("failed to launch a run: %s (trigger kept, will retry)"
+                     % record["error"])
+            return 1
+        self._ran = True
+        self.log("run finished: %s (exit %s)" % (record["outcome"], record["exit"]))
+        if record.get("daemon_left"):
+            self.log("the run was stopped (%s) but gateway processes of the "
+                     "steward home are still alive (pids %s): no new run until they "
+                     "are gone" % (record["outcome"],
+                                   ", ".join(str(p) for p in record["daemon_left"])))
+            return 1
+        if record.get("daemon_unreadable"):
+            self.log("the run was stopped (%s); gateway processes of other "
+                     "accounts could not be inspected (pids %s), so it is not known "
+                     "whether one of them belongs to the steward home"
+                     % (record["outcome"],
+                        ", ".join(str(p) for p in record["daemon_unreadable"])))
+            return 1
+        return 0
 
 
 def main(argv=None):
@@ -906,12 +1112,11 @@ def main(argv=None):
     sub.add_parser("status", help="lock, last run and heartbeat state")
     args = ap.parse_args(argv)
 
-    paths = rc.Paths()
     cfg = load_config()
+    paths = use_launcher_dir(rc.Paths(), cfg)
 
     if args.cmd == "status":
-        lock = Lock(paths.launcher_lock)
-        active = not lock.try_acquire()
+        active = Lock(paths.launcher_lock).held() if paths.launcher_lock else None
         raw_hb = ""
         try:
             with open(paths.heartbeat_steward) as fh:
@@ -919,9 +1124,10 @@ def main(argv=None):
         except OSError:
             pass
         age = int(time.time()) - int(raw_hb) if raw_hb.isdigit() else None
-        runs = rc.read_jsonl(paths.launcher_runs, limit=3)
+        runs = rc.read_jsonl(paths.launcher_runs, limit=3) if paths.launcher_runs else []
         launcher = Launcher(paths, cfg)
         print(json.dumps({"lock_active": active, "steward_home": cfg["steward_home"],
+                          "launcher_dir": paths.launcher_dir,
                           "run_limit_s": cfg["run_limit_s"],
                           "heartbeat_steward_age_s": age,
                           "due": launcher.trigger_reason(),

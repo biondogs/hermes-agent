@@ -13,7 +13,19 @@ account, standing for the steward's in the approved profile layout).
       run as uid 1000, does not report "none left" without saying what it could not
       inspect, does not signal it, and does not raise
 
-No Telegram, no model, no Hermes run: files and stand-in processes only.
+  U3  the launcher under the steward's own account (orchestrator ruling of
+      2026-11-27): control/ belongs to uid 1000 and is 0750 for a shared group;
+      uid 1001 is given one file there, heartbeat-steward (0664). The launcher,
+      run as uid 1001, stops a hung run and a failed run (the daemon is its own
+      account's), refreshes the heartbeat in place, keeps its lock, state and run
+      records in <steward home>/launcher, and adds nothing else to control/. uid
+      1000 reads the failed-run records and `steward-ctl status`, and its pause is
+      still read by the launcher.
+
+No Telegram and no model. U1 and U2: files and stand-in processes only. U3: the
+guard check asks the twin's real Hermes plugin loader (a minimal guard plugin in
+the rig's steward home); the run itself is a stand-in with the shape of the ruled
+run mode (a client that starts a daemon in its own session), not `hermes -z`.
 """
 import json
 import os
@@ -43,9 +55,9 @@ def bad(step, detail):
     print("FAIL  %s: %s" % (step, detail), flush=True)
 
 
-def as_uid(uid, argv, env=None, umask=0o022, input_text=None):
+def as_uid(uid, argv, env=None, umask=0o022, input_text=None, groups=()):
     def pre():
-        os.setgroups([])
+        os.setgroups(list(groups))
         os.setgid(uid)
         os.setuid(uid)
         os.umask(umask)
@@ -64,6 +76,183 @@ def bits(path):
 def read_as_1001(path):
     r = as_uid(1001, ["cat", path])
     return r.returncode, (r.stdout + r.stderr).strip().replace("\n", " ")[:70]
+
+
+GID = 2600                      # the shared group ("estate" in the profile layout)
+
+
+def listing(d):
+    out = []
+    for name in sorted(os.listdir(d)):
+        st = os.stat(os.path.join(d, name))
+        out.append("%s %d:%d %04o" % (name, st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)))
+    return out
+
+
+def alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def u3_launcher_as_the_steward_account():
+    sys.path.insert(0, os.path.join(RUNNER, "tests"))
+    from helpers import make_steward_home
+    from test_review_r3 import FAKE_HERMES
+    hermes_src = os.environ.get("HERMES_SRC", "/opt/twin/hermes-agent")
+    print("\nU3 the launcher as uid 1001 (the steward's account); control/ owned by uid "
+          "1000, shared group %d" % GID)
+    steward_dir = os.path.join(ESTATE, "steward")
+    home3 = os.path.join(RIG, "steward-home-3")
+    fake_dir = os.path.join(RIG, "fake")
+    home_1001 = os.path.join(RIG, "home-1001")
+    events = os.path.join(CONTROL, "events.jsonl")
+    for path in (HB, events):
+        with open(path, "a"):
+            pass
+    with open(MODE, "w") as fh:
+        json.dump({"mode": "active", "shadow": False, "paused": False, "demoted": None,
+                   "updated_by": "rig-as-collector", "updated_at": "2026-11-27T00:00:00Z"}, fh)
+    # the profile layout (install_twin.sh step 4): control/ 0750, owner the estate
+    # account, group shared; plus the one grant of the ruling: heartbeat-steward 0664
+    for path, bits_ in ((ESTATE, 0o750), (steward_dir, 0o750), (CONTROL, 0o750),
+                        (MODE, 0o640), (events, 0o644), (HB, 0o664)):
+        os.chown(path, 1000, GID)
+        os.chmod(path, bits_)
+    for name in os.listdir(CONTROL):
+        if name not in ("mode.json", "events.jsonl", "heartbeat-steward"):
+            os.unlink(os.path.join(CONTROL, name))
+    make_steward_home(home3)
+    os.makedirs(fake_dir)
+    os.makedirs(home_1001)
+    fake = os.path.join(fake_dir, "fake_hermes.py")
+    with open(fake, "w") as fh:
+        fh.write(FAKE_HERMES)
+    for top in (home3, fake_dir, home_1001):
+        for root, dirs, files in os.walk(top):
+            for name in [""] + files:
+                os.chown(os.path.join(root, name), 1001, GID)
+    os.chmod(home3, 0o2750)                       # as the profile layout: steward-owned
+    print("  layout: control/ %s ; steward home %s"
+          % (bits(CONTROL), bits(home3)))
+    before = listing(CONTROL)
+    print("  control/ before: %s" % before)
+    hb_inode = os.stat(HB).st_ino
+
+    r = as_uid(1001, ["sh", "-c", "echo x > %s/probe.txt" % CONTROL], groups=[GID])
+    r_read = as_uid(1001, ["cat", MODE], groups=[GID])
+    print("  uid 1001 creating a file in control/: rc=%s %s ; reading mode.json: rc=%s"
+          % (r.returncode, r.stderr.strip()[-60:], r_read.returncode))
+    wall = r.returncode != 0 and r_read.returncode == 0
+
+    def event():
+        with open(events, "a") as fh:
+            fh.write('{"id":"e","type":"alert"}\n')
+
+    def tick(extra):
+        event()
+        env = {"HOME": home_1001, "PYTHONPATH": hermes_src, "FAKE_DIR": fake_dir,
+               "STEWARD_HERMES_HOME": home3, "STEWARD_HERMES_CMD": "%s %s" % (PY, fake),
+               "STEWARD_RUN_LIMIT_S": "3", "STEWARD_KILL_GRACE_S": "1",
+               "STEWARD_RETRY_FIRST_S": "0"}
+        env.update(extra)
+        t0 = int(time.time())
+        r = as_uid(1001, [PY, RUNNER + "/launcher.py", "tick"], env=env, groups=[GID])
+        with open(HB) as fh:
+            hb = fh.read().strip()
+        rec = {}
+        try:
+            with open(os.path.join(home3, "launcher", "launcher-runs.jsonl")) as fh:
+                rec = json.loads(fh.read().splitlines()[-1])
+        except (OSError, ValueError, IndexError):
+            pass
+        return r, rec, hb.isdigit() and int(hb) >= t0, hb
+
+    def daemons():
+        try:
+            with open(os.path.join(fake_dir, "daemon.pids")) as fh:
+                return [int(l.split()[0]) for l in fh.read().splitlines() if l]
+        except OSError:
+            return []
+
+    good = wall
+    # a hung run, stopped at its limit
+    r, rec, fresh, hb = tick({"FAKE_HANG": "1"})
+    d = daemons()
+    row = (r.returncode == 0 and rec.get("outcome") == "killed-at-limit" and len(d) == 1
+           and d[0] in (rec.get("daemon_stopped") or []) and rec.get("daemon_left") == []
+           and not alive(d[0]) and fresh)
+    good = good and row
+    print("  hung run as uid 1001  : rc=%s %r ; record outcome=%s daemon_stopped=%s "
+          "daemon_left=%s unreadable=%s ; its daemon (pid %s) alive: %s ; heartbeat fresh: %s (%s)"
+          % (r.returncode, (r.stdout + r.stderr).strip()[-70:], rec.get("outcome"),
+             rec.get("daemon_stopped"), rec.get("daemon_left"), rec.get("daemon_unreadable"),
+             d, [alive(p) for p in d], fresh, hb), flush=True)
+    # a failed run: its daemon is stopped too
+    time.sleep(1.1)
+    r, rec, fresh, hb = tick({"FAKE_EXIT": "1"})
+    d = daemons()
+    row = (r.returncode == 0 and rec.get("outcome") == "failed" and len(d) == 2
+           and d[1] in (rec.get("daemon_stopped") or []) and not alive(d[1]) and fresh)
+    good = good and row
+    print("  failed run as uid 1001: rc=%s %r ; record outcome=%s daemon_stopped=%s ; its "
+          "daemon (pid %s) alive: %s ; heartbeat fresh: %s (%s)"
+          % (r.returncode, (r.stdout + r.stderr).strip()[-70:], rec.get("outcome"),
+             rec.get("daemon_stopped"), d[1:] , [alive(p) for p in d[1:]], fresh, hb),
+          flush=True)
+    st = os.stat(HB)
+    row = st.st_ino == hb_inode and st.st_uid == 1000 and stat.S_IMODE(st.st_mode) == 0o664
+    good = good and row
+    print("  heartbeat-steward after both: %s, same inode: %s (written in place)"
+          % (bits(HB), st.st_ino == hb_inode))
+    after = listing(CONTROL)
+    row = after == before
+    good = good and row
+    print("  control/ after : %s%s" % (after, "" if row else "   <-- CHANGED"))
+    own = os.path.join(home3, "launcher")
+    print("  the launcher's own folder %s: %s" % (own, listing(own)))
+    # the estate account reads what the launcher left
+    jobs = os.path.join(own, "jobs", "steward-launcher")
+    r = as_uid(1000, ["sh", "-c", "for f in %s/*/exit; do cat $f; done" % jobs], groups=[GID])
+    row = r.returncode == 0 and sorted(r.stdout.split("\n")[:-1]) == ["-15 killed-at-limit",
+                                                                     "1 failed"]
+    good = good and row
+    print("  uid 1000 reads the failed-run records (%s/*/exit): rc=%s %r"
+          % (jobs, r.returncode, r.stdout))
+    r = as_uid(1000, [PY, RUNNER + "/steward-ctl", "status"], groups=[GID],
+               env={"STEWARD_HERMES_HOME": home3})
+    try:
+        status = json.loads(r.stdout)
+    except ValueError:
+        status = {}
+    row = (r.returncode == 0 and status.get("run_active") is False
+           and [x.get("outcome") for x in status.get("last_runs") or []]
+           == ["killed-at-limit", "failed"])
+    good = good and row
+    print("  steward-ctl status as uid 1000: rc=%s run_active=%s last_runs=%s %s"
+          % (r.returncode, status.get("run_active"),
+             [x.get("outcome") for x in status.get("last_runs") or []], r.stderr.strip()[-100:]))
+    # the estate account's pause is still read by the launcher of the other account
+    r = as_uid(1000, [PY, RUNNER + "/steward-ctl", "pause"], groups=[GID])
+    r2, rec, fresh, hb = tick({"FAKE_NO_DAEMON": "1"})
+    row = r.returncode == 0 and r2.returncode == 0 and rec.get("outcome") == "ok" and fresh
+    good = good and row
+    print("  steward-ctl pause as uid 1000: rc=%s -> mode.json %s ; next tick as uid 1001: "
+          "rc=%s %r outcome=%s heartbeat fresh: %s"
+          % (r.returncode, bits(MODE), r2.returncode, (r2.stdout + r2.stderr).strip()[-60:],
+             rec.get("outcome"), fresh))
+    for p in daemons():
+        if alive(p):
+            os.kill(p, 9)
+    if good:
+        ok("U3", "run as uid 1001 the launcher stopped a hung run and a failed run, wrote "
+                 "only heartbeat-steward under control/ (in place, bits and owner kept; uid "
+                 "1001 cannot create a file there), kept its own files in the steward "
+                 "home, and uid 1000 read its records and status")
+    else:
+        bad("U3", "see the rows above")
 
 
 def main():
@@ -162,6 +351,7 @@ def main():
         bad("U2", "out=%s alive=%s signal_rc=%s" % (out, alive, r2.returncode))
     gw.kill()
     gw.wait()
+    u3_launcher_as_the_steward_account()
     shutil.rmtree(RIG, ignore_errors=True)
     print("\n%d FAIL" % len(FAILS))
     return 1 if FAILS else 0

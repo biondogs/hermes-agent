@@ -114,6 +114,7 @@ class LauncherTest(RunnerCase):
     # -- AC1: one run at a time (lock) ----------------------------------------
     def test_lock_blocks_second_run(self):
         stub = self._stub("ok.sh", STUB_OK)
+        launcher_mod.use_launcher_dir(self.paths, launcher_mod.load_config())
         lock = launcher_mod.Lock(self.paths.launcher_lock)
         self.assertTrue(lock.try_acquire())
         with open(self.paths.events, "a") as fh:

@@ -162,6 +162,7 @@ class LauncherGateTest(RunnerCase):
                            capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertNotIn("Traceback", p.stderr)
+        launcher_mod.use_launcher_dir(self.paths, launcher_mod.load_config())
         self.assertEqual(self.runs()[-1]["outcome"], "failed-to-launch")
 
     def test_run_that_did_not_end_ok_leaves_the_events_waiting(self):

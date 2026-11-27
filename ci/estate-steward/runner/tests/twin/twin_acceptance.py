@@ -23,6 +23,9 @@ Checks (design 3.3/3.6/3.7; AC5):
   T9  a launch that fails is recorded, exits non-zero and keeps the trigger
   T8  (live) the launcher refuses to start a real run when the guard plugin does
       not load or is listed in plugins.disabled: no session, no model request
+  T11 (live) the reviewer's phase F: the client of a real run is killed from
+      outside while the model holds a turn. The launcher stops the steward home's
+      daemon, keeps the lock meanwhile, and nothing more comes from that run
   T1  'steward pause' through the fake Telegram stops the next tool call of a
       running mock run (real steward-tools plugin + guard; mode enforced in code)
   T2  'steward-ctl pause' does the same without Telegram
@@ -45,6 +48,11 @@ RIG = os.environ.get("RUNNER_RIG", "/tmp/runner-twin")
 ESTATE = os.path.join(RIG, "estate")
 STEWARD_HOME = os.path.join(RIG, "steward-home")
 STATE = os.path.join(ESTATE, "steward")
+# The launcher's own folder (lock, state, run records, run logs, failed-run
+# records). By default it is <steward home>/launcher; this rig rebuilds the steward
+# home between cases, so it is put beside it. The unit and accounts phases use the
+# default place.
+LAUNCHER_DIR = os.path.join(RIG, "launcher")
 TG = os.environ.get("STEWARD_TG_API", "http://fake-telegram:8081")
 TOKEN = "faketoken-runner-mock-not-a-secret"
 OPERATOR = "7772026"
@@ -76,7 +84,8 @@ def env():
               "PATH": "/usr/local/bin:/usr/bin:/bin",
               # the launcher asks Hermes itself whether the guard loads; the stub
               # commands of the quick phase name no interpreter, so it is given
-              "STEWARD_PREFLIGHT_PYTHON": PY})
+              "STEWARD_PREFLIGHT_PYTHON": PY,
+              "STEWARD_LAUNCHER_DIR": LAUNCHER_DIR})
     return e
 
 
@@ -240,7 +249,7 @@ def t4_hung_run():
     t0 = time.monotonic()
     r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
     elapsed = time.monotonic() - t0
-    runs = [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
+    runs = [json.loads(l) for l in read_lines(os.path.join(LAUNCHER_DIR,
                                                            "launcher-runs.jsonl"))]
     marks = "\n".join(read_lines(hang + ".mark"))
     hb_path = os.path.join(STATE, "control", "heartbeat-steward")
@@ -257,7 +266,7 @@ def t4_hung_run():
         fh.write(json.dumps({"id": "e-t4b", "type": "hourly"}) + "\n")
     extra["STEWARD_HERMES_CMD"] = "sh " + good
     r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
-    runs = [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
+    runs = [json.loads(l) for l in read_lines(os.path.join(LAUNCHER_DIR,
                                                            "launcher-runs.jsonl"))]
     if runs[-1]["outcome"] == "ok" and "ran" in "\n".join(read_lines(good + ".mark")):
         ok("T4s-b the next stub run starts normally after the kill")
@@ -348,7 +357,7 @@ def t7_token_not_stored():
 
 
 def runs():
-    return [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
+    return [json.loads(l) for l in read_lines(os.path.join(LAUNCHER_DIR,
                                                            "launcher-runs.jsonl"))]
 
 
@@ -756,13 +765,186 @@ def t4_hung_real_run():
         kill_stale_gateways()
 
 
+def home_clients():
+    """`hermes -z` clients of the steward home (not gateways), by this rig's own
+    look at /proc."""
+    return {p: t for p, t in home_procs().items()
+            if "hermes_cli" in t and " -z " in t + " " and p not in home_gateways()}
+
+
+def t11_client_killed_from_outside():
+    """Review round 2 item D and the ruling on it (option A), repeating the
+    reviewer's phase F on the twin: a real `hermes -z` run started by the launcher;
+    while the model holds turn 2 the client is killed from outside (as an
+    out-of-memory kill or a crash would)."""
+    port = 8105
+    read = {"tool": "steward_service_health", "args": {"service": "fake-telegram"}}
+    act = {"tool": "steward_card_unstick",
+           "args": {"board": "software-co", "card": "t_00000000", "method": "unblock",
+                    "reason": "rig: a call made after the client was killed", "evidence": "rig"}}
+    guard_log = os.path.join(STATE, "out", "guard.jsonl")
+    hb_path = os.path.join(STATE, "control", "heartbeat-steward")
+    jobs = os.path.join(LAUNCHER_DIR, "jobs", "steward-launcher")
+    kill_stale_gateways()
+    set_mode(mode="active", paused=False, demoted=None)
+    make_guard_home(with_plugin=True, enabled=True, port=port)
+    mock, mock_log = start_mock(port, "t11", gate_timeout=40)
+    first = None
+    try:
+        rec, tail = {}, ""
+        for attempt in (1, 2, 3):
+            real_tick("t11-warm-%d" % attempt, [read])
+            rec = runs()[-1]
+            tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+            if rec.get("outcome") == "ok" and "TOOL-RESULT" in tail:
+                break
+            kill_stale_gateways()
+            time.sleep(8)
+        before = home_gateways()
+        if not (rec.get("outcome") == "ok" and before):
+            bad("T11 warm-up", "rec=%s gateways=%s tail=%r" % (rec, before, tail[-200:]))
+            return
+        print("  T11 steward home's gateway before the run: %s" % list(before.values()),
+              flush=True)
+        mock_before = len(read_lines(mock_log))
+        jobs_before = set(glob.glob(os.path.join(jobs, "*")))
+
+        add_event("t11-kill")
+        steps = [read, dict(read, gate_paused=True), act, read]
+        e = env()
+        e.update({"STEWARD_HERMES_CMD": PY + " -m hermes_cli.main", "STEWARD_RUN_LIMIT_S": "200",
+                  "STEWARD_HERMES_HOME": STEWARD_HOME, "STEWARD_RETRY_FIRST_S": "0",
+                  "STEWARD_PROMPT": "Runner rig t11-kill. Keep answers short.\n"
+                                    "STEWARD-RIG-STEPS: %s" % json.dumps(steps)})
+        out_path = os.path.join(RIG, "t11-first-tick.out")
+        with open(out_path, "w") as fh:
+            first = subprocess.Popen([PY, RUNNER + "/launcher.py", "tick"], env=e, cwd=RIG,
+                                     stdout=fh, stderr=subprocess.STDOUT)
+        held = False
+        for _ in range(240):                       # until the model holds turn 2
+            if any("GATE-PAUSED wait-start" in l for l in read_lines(mock_log)[mock_before:]):
+                held = True
+                break
+            time.sleep(0.5)
+        clients = home_clients()
+        if not held or len(clients) != 1 or first.poll() is not None:
+            bad("T11 set-up", "held=%s clients=%s launcher_rc=%s"
+                % (held, clients, first.poll()))
+            return
+        client = list(clients)[0]
+        hb_before = (read_lines(hb_path) or ["0"])[0]
+        guard_before = len(read_lines(guard_log))
+        n_at_kill = len(read_lines(mock_log))
+        time.sleep(1.2)                            # so that a fresh heartbeat differs
+        t_kill = time.time()
+        os.kill(client, 9)
+        at_kill = time.strftime("%H:%M:%S", time.gmtime())
+        print("  T11 %s the model is holding turn 2; client killed from outside (SIGKILL): %s"
+              % (at_kill, clients[client]), flush=True)
+        # a second launcher at once, while the first is still dealing with the run
+        add_event("t11-second")
+        second = run([PY, RUNNER + "/launcher.py", "tick"], timeout=120, env_extra={
+            "STEWARD_HERMES_CMD": PY + " -m hermes_cli.main", "STEWARD_RUN_LIMIT_S": "200",
+            "STEWARD_HERMES_HOME": STEWARD_HOME, "STEWARD_RETRY_FIRST_S": "0",
+            "STEWARD_PROMPT": "Runner rig t11-second. Keep answers short.\n"
+                              "STEWARD-RIG-STEPS: %s" % json.dumps([read])})
+        second_alive = [p for p in before if p in home_gateways()]
+        second_text = (second.stdout + second.stderr).strip()
+        try:
+            first.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            pass
+        elapsed = time.time() - t_kill
+        at_return = time.strftime("%H:%M:%S", time.gmtime())
+        still = [p for p in before if p in home_gateways()]
+        with open(out_path) as fh:
+            first_text = fh.read().strip()
+        recs = [r for r in runs() if r.get("outcome") != "refused"]
+        rec = recs[-1]
+        status = launcher_status({"STEWARD_HERMES_HOME": STEWARD_HOME})
+        print("  T11 first launcher said: %r (returned %s, %.1fs after the kill, rc=%s)"
+              % (first_text[-120:], at_return, elapsed, first.returncode), flush=True)
+        print("  T11 run record: %s" % json.dumps(rec), flush=True)
+        print("  T11 second launcher, started right after the kill, said: %r (rc=%s); "
+              "old daemon alive when it returned: %s"
+              % (second_text[-160:], second.returncode, second_alive or "no"), flush=True)
+        if first.returncode == 0 and rec.get("outcome") == "failed" and rec.get("exit") == -9 \
+                and not still and set(before) <= set(rec.get("daemon_stopped") or []) \
+                and rec.get("daemon_left") == [] and status.get("lock_active") is False \
+                and status.get("stop_pending") is False:
+            ok("T11a client killed from outside: run recorded failed (exit -9) and the "
+               "steward home's gateway daemon (pid %s) stopped before the launcher "
+               "returned and released the lock (%.1fs after the kill, far from the 200s "
+               "limit)" % (",".join(str(p) for p in before), elapsed))
+        else:
+            bad("T11a", "rc=%s rec=%s still=%s status=%s" % (first.returncode, rec, still,
+                                                           status))
+        if "another run is active" in second_text and second.returncode == 0 \
+                and len(recs) == len([r for r in runs() if r.get("outcome") != "refused"]):
+            ok("T11b no second run while the turn lives: a launcher started right after "
+               "the kill found the lock held and started nothing")
+        else:
+            bad("T11b", "the second launcher did not find the lock held: %r" % second_text[-300:])
+
+        time.sleep(60)                         # well past the model's 40 s hold
+        hung = read_lines(mock_log)[mock_before:]
+        after = read_lines(mock_log)[n_at_kill:]
+        print("  T11 model-side log of that run and the 60 s after the launcher returned "
+              "at %s:" % at_return, flush=True)
+        for l in hung:
+            print("    mock: " + l, flush=True)
+        new_requests = [l for l in after if " request n=" in l and l.endswith(" received")]
+        later_steps = [l for l in hung if "call step=2" in l or "call step=3" in l
+                       or "final after" in l]
+        guard_new = read_lines(guard_log)[guard_before:]
+        if not new_requests and not later_steps and not guard_new:
+            ok("T11c nothing from that run after the kill, watched for 60 s: 0 model "
+               "requests received, 0 tool calls (steps 2 and 3 never asked for), 0 guard "
+               "lines; the %d line(s) the mock wrote after it are its own late answer to "
+               "the request it was holding since before the kill, which nobody read"
+               % len(after))
+        else:
+            bad("T11c", "requests=%s later_steps=%s guard=%s" % (new_requests, later_steps,
+                                                                 guard_new))
+        hb_after = (read_lines(hb_path) or ["0"])[0]
+        new_jobs = sorted(set(glob.glob(os.path.join(jobs, "*"))) - jobs_before)
+        exits = []
+        for j in new_jobs:
+            exits.append("\n".join(read_lines(os.path.join(j, "exit"))))
+        if hb_after.isdigit() and int(hb_after) >= int(t_kill) and hb_after != hb_before \
+                and exits == ["-9 failed"]:
+            ok("T11d the failed run refreshed control/heartbeat-steward (%s -> %s) and "
+               "left one failed-run record for the collector: %s/exit = %r"
+               % (hb_before, hb_after, new_jobs[0], exits[0]))
+        else:
+            bad("T11d", "heartbeat %s -> %s (kill at %d) ; job records %s %s"
+                % (hb_before, hb_after, t_kill, new_jobs, exits))
+
+        real_tick("t11-next", [read])
+        rec = runs()[-1]
+        tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+        fresh = home_gateways()
+        if rec.get("outcome") == "ok" and "TOOL-RESULT[0]" in tail and fresh \
+                and not set(fresh) & set(before):
+            ok("T11e the next run starts normally with a fresh daemon (pid %s): %r"
+               % (",".join(str(p) for p in fresh), tail[-110:]))
+        else:
+            bad("T11e", "rec=%s fresh=%s tail=%r" % (rec, fresh, tail[-300:]))
+    finally:
+        if first is not None and first.poll() is None:
+            first.kill()
+            first.wait()
+        stop_mock(mock)
+        kill_stale_gateways()
+
+
 def t8_guard_gate_real_run():
     """Review item 2 on the twin, with the real plugin and the real `hermes -z`."""
     port = 8101
     target = os.path.join(STATE, "control", "claims.jsonl")
     steps = [{"tool": "write_file",
               "args": {"path": target, "content": "{\"planted\": \"by a run with no guard\"}\n"}}]
-    session_dir = os.path.join(STATE, "control", "launcher-runs")
+    session_dir = os.path.join(LAUNCHER_DIR, "runs")
 
     def sessions():
         return sorted(os.listdir(session_dir)) if os.path.isdir(session_dir) else []
@@ -841,7 +1023,7 @@ def t10_no_guard_no_run():
     target = os.path.join(STATE, "control", "claims.jsonl")
     steps = [{"tool": "write_file",
               "args": {"path": target, "content": "{\"planted\": \"by a run with no guard\"}\n"}}]
-    session_dir = os.path.join(STATE, "control", "launcher-runs")
+    session_dir = os.path.join(LAUNCHER_DIR, "runs")
     guard_log = os.path.join(STATE, "out", "guard.jsonl")
 
     def sessions():
@@ -1014,6 +1196,7 @@ def main():
         t1_pause_via_telegram()
         t2_pause_via_ctl()
         t4_hung_real_run()
+        t11_client_killed_from_outside()
         t8_guard_gate_real_run()
         t10_no_guard_no_run()
     print("\n%d PASS, %d FAIL" % (len(STEPS) - len(FAILS), len(FAILS)))

@@ -6,5 +6,7 @@
   "run_limit_s": 900,
   "kill_grace_s": 5,
   "stop_settle_s": 30,
+  "launcher_dir": "",
+  "job_records_dir": "",
   "launch_env": {}
 }

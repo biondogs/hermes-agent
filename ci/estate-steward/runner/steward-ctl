@@ -61,15 +61,20 @@ def main(argv=None):
         return 0
 
     # status
-    from launcher import Lock
-    lock = Lock(paths.launcher_lock)
-    active = not lock.try_acquire()
+    # The launcher keeps its lock and run records in its own folder (by default in
+    # the steward home), read here without writing anything.
+    import launcher
+    launcher.use_launcher_dir(paths, launcher.load_config())
+    active = launcher.Lock(paths.launcher_lock).held() if paths.launcher_lock else None
     try:
         mode = rc.read_mode(paths)
         mode_problem = None
     except (OSError, ValueError) as exc:
         mode, mode_problem = None, str(exc)
-    runs = rc.read_jsonl(paths.launcher_runs, limit=3)
+    try:
+        runs = rc.read_jsonl(paths.launcher_runs, limit=3) if paths.launcher_runs else []
+    except OSError:
+        runs = []
     print(json.dumps({
         "mode": mode,
         "mode_problem": mode_problem,

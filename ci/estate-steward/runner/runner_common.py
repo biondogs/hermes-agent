@@ -56,14 +56,39 @@ class Paths:
         self.sender_lock = os.path.join(self.control, "sender.lock")
         self.heartbeat_steward = os.path.join(self.control, "heartbeat-steward")
         self.heartbeat_collector = os.path.join(self.control, "heartbeat-collector")
-        self.launcher_lock = os.path.join(self.control, "launcher.lock")
-        self.launcher_state = os.path.join(self.control, "launcher-state.json")
-        self.launcher_runs = os.path.join(self.control, "launcher-runs.jsonl")
-        self.launcher_run_dir = os.path.join(self.control, "launcher-runs")
         self.listener_state = os.path.join(self.control, "listener-state.json")
+        # The launcher's own files are NOT under control/ (orchestrator ruling of
+        # 2026-11-27 on review round 2: the launcher runs under the steward's own
+        # account and the only control/ file it writes is heartbeat-steward). They
+        # live in the launcher's own folder, set by set_launcher_dir().
+        self.launcher_dir = None
+        self.launcher_lock = None
+        self.launcher_state = None
+        self.launcher_runs = None
+        self.launcher_run_dir = None
+        self.launcher_jobs = None
+
+    def set_launcher_dir(self, launcher_dir, jobs_dir=None):
+        """Where the launcher keeps its lock, state, run records and run logs
+        (default: <steward home>/launcher). ``jobs_dir``: where the records of runs
+        that did not end ok are written in the long-job shape the collector's
+        job-failed check reads (default: <launcher dir>/jobs)."""
+        self.launcher_dir = launcher_dir or None
+        if not launcher_dir:
+            self.launcher_lock = self.launcher_state = self.launcher_runs = None
+            self.launcher_run_dir = self.launcher_jobs = None
+            return self
+        self.launcher_lock = os.path.join(launcher_dir, "launcher.lock")
+        self.launcher_state = os.path.join(launcher_dir, "launcher-state.json")
+        self.launcher_runs = os.path.join(launcher_dir, "launcher-runs.jsonl")
+        self.launcher_run_dir = os.path.join(launcher_dir, "runs")
+        self.launcher_jobs = jobs_dir or os.path.join(launcher_dir, "jobs")
+        return self
 
     def ensure(self):
-        for d in (self.control, self.ledger, self.out, self.notify, self.launcher_run_dir):
+        """Folders of the state root. For the parts that may write there (sender,
+        listener, steward-ctl); the launcher never calls this."""
+        for d in (self.control, self.ledger, self.out, self.notify):
             os.makedirs(d, exist_ok=True)
 
 
@@ -180,8 +205,25 @@ def read_jsonl(path, limit=None):
 
 
 def write_heartbeat(path):
-    """Epoch seconds as text, atomically (contract: heartbeat files hold epoch text)."""
-    atomic_write(path, str(int(time.time())))
+    """Epoch seconds as text (contract: heartbeat files hold epoch text).
+
+    An existing file is written in place and keeps its owner and bits: the
+    launcher's account is granted this one file, not the folder, so it cannot
+    replace it. The text has a fixed length and is written over the old value
+    before anything is cut, so a reader never sees an empty or partial value. A
+    missing file is created (0644, as the collector writes its own), which only an
+    account that may write control/ can do; any other account gets the OSError."""
+    data = str(int(time.time())).encode()
+    try:
+        fd = os.open(path, os.O_WRONLY)
+    except FileNotFoundError:
+        atomic_write(path, data.decode())
+        return
+    try:
+        os.pwrite(fd, data, 0)
+        os.ftruncate(fd, len(data))
+    finally:
+        os.close(fd)
 
 
 # ------------------------------------------------------------------ mode file

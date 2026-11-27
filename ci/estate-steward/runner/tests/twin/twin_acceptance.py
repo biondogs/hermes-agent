@@ -10,7 +10,11 @@ at /opt/twin-runner and the steward-tools plugin at /opt/twin-runner-tools/stewa
 
 Checks (design 3.3/3.6/3.7; AC5):
   T3  quiet hours hold a non-urgent notice and pass a repair notice (fake Telegram)
-  T4  a hung run is stopped at its limit and the next run starts normally
+  T4  (live) a hung REAL run (`hermes -z` through the launcher) is stopped at its
+      limit: the client and the steward home's own gateway daemon; no model
+      request, tool call or guard line after it; other gateways untouched; the
+      next run starts normally with a fresh daemon
+  T4s (quick) the same limit on a stub process (no Hermes involved)
   T5  the fake server's failing mode produces the sender-failed record the
       collector needs (error, no accepted_at; and a later accepted_at to close it)
   T6  a message from another chat id is ignored entirely
@@ -240,11 +244,10 @@ def t4_hung_run():
     if runs and runs[-1]["outcome"] == "killed-at-limit" and "start" in marks \
             and "end" not in marks and elapsed < 40 \
             and os.path.exists(hb_path):
-        ok("T4a hung STUB process stopped at its limit (%.1fs, lock released, heartbeat "
-           "written); a real run's turn is review item 1, waiting on a ruling"
-           % elapsed)
+        ok("T4s-a hung STUB process stopped at its limit (%.1fs, lock released, heartbeat "
+           "written); the real run is T4 in the live phase" % elapsed)
     else:
-        bad("T4a", "rc=%s last=%s marks=%r elapsed=%.1f" %
+        bad("T4s-a", "rc=%s last=%s marks=%r elapsed=%.1f" %
             (r.returncode, runs[-1] if runs else None, marks, elapsed))
     # the next run starts normally
     with open(ev, "a") as fh:
@@ -254,9 +257,9 @@ def t4_hung_run():
     runs = [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
                                                            "launcher-runs.jsonl"))]
     if runs[-1]["outcome"] == "ok" and "ran" in "\n".join(read_lines(good + ".mark")):
-        ok("T4b the next run starts normally after the kill")
+        ok("T4s-b the next stub run starts normally after the kill")
     else:
-        bad("T4b", "last=%s" % (runs[-1] if runs else None,))
+        bad("T4s-b", "last=%s" % (runs[-1] if runs else None,))
 
 
 def t5_failed_send_record():
@@ -610,6 +613,146 @@ def model_requests(mock_log):
     return [l for l in read_lines(mock_log) if " call step=" in l or " final after" in l]
 
 
+def home_procs(home=None):
+    """This rig's own look at /proc (not the launcher's code): live processes whose
+    environment has exactly HERMES_HOME=<home>, as {pid: text}."""
+    want = b"HERMES_HOME=" + (home or STEWARD_HOME).encode()
+    out = {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/environ" % pid, "rb") as fh:
+                if want not in fh.read().split(b"\0"):
+                    continue
+            with open("/proc/%s/cmdline" % pid, "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            with open("/proc/%s/stat" % pid) as fh:
+                f = fh.read().rsplit(")", 1)[1].split()
+            if f[0] == "Z":
+                continue
+            out[int(pid)] = "pid=%s ppid=%s sid=%s cmd=%s" % (pid, f[1], f[3], cmd[:90])
+        except (OSError, IndexError):
+            continue
+    return out
+
+
+def home_gateways(home=None):
+    return {p: t for p, t in home_procs(home).items()
+            if "hermes_cli" in t and " gateway " in t + " "}
+
+
+def t4_hung_real_run():
+    """Review item 1 + the ruling (option A) on the twin: a real `hermes -z` run
+    started by the launcher hangs (the model holds turn 2 for 40 s; limit 15 s)."""
+    port = 8103
+    read = {"tool": "steward_service_health", "args": {"service": "fake-telegram"}}
+    act = {"tool": "steward_card_unstick",
+           "args": {"board": "software-co", "card": "t_00000000", "method": "unblock",
+                    "reason": "rig: a call made after the launcher's limit", "evidence": "rig"}}
+    guard_log = os.path.join(STATE, "out", "guard.jsonl")
+    kill_stale_gateways()
+    set_mode(mode="active", paused=False, demoted=None)
+    make_guard_home(with_plugin=True, enabled=True, port=port)
+    mock, mock_log = start_mock(port, "t4", gate_timeout=40)
+    decoys = []
+    try:
+        rec, tail = {}, ""
+        for attempt in (1, 2, 3):
+            real_tick("t4-warm-%d" % attempt, [read])
+            rec = runs()[-1]
+            tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+            if rec.get("outcome") == "ok" and "TOOL-RESULT" in tail:
+                break
+            kill_stale_gateways()
+            time.sleep(8)
+        before = home_gateways()
+        print("  T4 steward home's processes before the hung run:", flush=True)
+        for text in home_procs().values():
+            print("    " + text, flush=True)
+        if not (rec.get("outcome") == "ok" and before):
+            bad("T4 warm-up", "rec=%s gateways=%s tail=%r" % (rec, before, tail[-200:]))
+            return
+        # gateways that are NOT the steward home's: another home, and a home whose
+        # path only starts the same way. They must be alive afterwards.
+        for home in (os.path.join(RIG, "other-home"), STEWARD_HOME + "2"):
+            e = env()
+            e["HERMES_HOME"] = home
+            decoys.append(subprocess.Popen(
+                [PY, "-c", "import time; time.sleep(600)", "hermes_cli.main", "gateway", "run"],
+                env=e, stdin=subprocess.DEVNULL))
+        mock_before = len(read_lines(mock_log))
+
+        t0 = time.monotonic()
+        r = real_tick("t4-hang", [read, dict(read, gate_paused=True), act, read], limit=15)
+        elapsed = time.monotonic() - t0
+        at_return = time.strftime("%H:%M:%S", time.gmtime())
+        still = [p for p in before if p in home_gateways()]      # at the tick's return
+        n_at_return = len(read_lines(mock_log))
+        guard_before = len(read_lines(guard_log))
+        rec = runs()[-1]
+        status = launcher_status({"STEWARD_HERMES_HOME": STEWARD_HOME})
+        print("  T4 launcher said: %r (%.1fs)" % ((r.stdout + r.stderr).strip()[-120:], elapsed),
+              flush=True)
+        print("  T4 run record: %s" % json.dumps(rec), flush=True)
+        print("  T4 steward home's processes when the launcher returned (%s): %s"
+              % (at_return, list(home_procs().values()) or "none"), flush=True)
+        if rec.get("outcome") == "killed-at-limit" and not still \
+                and set(before) <= set(rec.get("daemon_stopped") or []) \
+                and rec.get("daemon_left") == [] and status.get("lock_active") is False \
+                and r.returncode == 0:
+            ok("T4a hung real run stopped at its limit: client killed and the steward "
+               "home's gateway daemon (pid %s) gone before the launcher returned and "
+               "released the lock (%.1fs for a 15s limit)"
+               % (",".join(str(p) for p in before), elapsed))
+        else:
+            bad("T4a", "rc=%s rec=%s still=%s status=%s" % (r.returncode, rec, still, status))
+
+        time.sleep(60)                         # well past the model's 40 s hold
+        hung = read_lines(mock_log)[mock_before:]
+        after = read_lines(mock_log)[n_at_return:]
+        print("  T4 model-side log of the hung run and the 60 s after the launcher "
+              "returned at %s:" % at_return, flush=True)
+        for l in hung:
+            print("    mock: " + l, flush=True)
+        new_requests = [l for l in after if " request n=" in l and l.endswith(" received")]
+        later_steps = [l for l in hung if "call step=2" in l or "call step=3" in l
+                       or "final after" in l]
+        guard_new = read_lines(guard_log)[guard_before:]
+        if not new_requests and not later_steps and not guard_new:
+            ok("T4b nothing from that run after the limit, watched for 60 s: 0 model "
+               "requests received, 0 tool calls (steps 2 and 3 never asked for), 0 guard "
+               "lines; the %d line(s) the mock wrote after it are its own late answer to "
+               "the request it was holding since before the limit, which nobody read"
+               % len(after))
+        else:
+            bad("T4b", "requests=%s later_steps=%s guard=%s" % (new_requests, later_steps,
+                                                                guard_new))
+        if all(d.poll() is None for d in decoys):
+            ok("T4c gateways of other Hermes homes untouched (another home, and a home "
+               "whose path only starts like the steward's): pids %s still running"
+               % ",".join(str(d.pid) for d in decoys))
+        else:
+            bad("T4c", "decoy exit codes: %s" % [d.poll() for d in decoys])
+
+        real_tick("t4-next", [read])
+        rec = runs()[-1]
+        tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+        fresh = home_gateways()
+        if rec.get("outcome") == "ok" and "TOOL-RESULT[0]" in tail and fresh \
+                and not set(fresh) & set(before):
+            ok("T4d the next run starts normally with a fresh daemon (pid %s): %r"
+               % (",".join(str(p) for p in fresh), tail[-110:]))
+        else:
+            bad("T4d", "rec=%s fresh=%s tail=%r" % (rec, fresh, tail[-300:]))
+    finally:
+        for d in decoys:
+            d.kill()
+            d.wait()
+        stop_mock(mock)
+        kill_stale_gateways()
+
+
 def t8_guard_gate_real_run():
     """Review item 2 on the twin, with the real plugin and the real `hermes -z`."""
     port = 8101
@@ -737,6 +880,7 @@ def main():
     else:
         t1_pause_via_telegram()
         t2_pause_via_ctl()
+        t4_hung_real_run()
         t8_guard_gate_real_run()
     print("\n%d PASS, %d FAIL" % (len(STEPS) - len(FAILS), len(FAILS)))
     return 1 if FAILS else 0

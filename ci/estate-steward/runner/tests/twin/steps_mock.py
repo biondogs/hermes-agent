@@ -145,10 +145,12 @@ class H(BaseHTTPRequestHandler):
             self._json(400, {"error": "bad json"})
             return
         messages = req.get("messages", [])
+        mine = H.n
+        log("request n=%d received" % mine)          # before any hold: arrival time
         decision = plan(messages)
         if decision[0] == "tool":
             _, name, args, idx = decision
-            log("call step=%d tool=%s" % (idx, name))
+            log("call step=%d tool=%s (answer to request n=%d)" % (idx, name, mine))
             msg = {"role": "assistant", "content": None, "tool_calls": [{
                 "id": "call_rig_%d" % H.n, "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}]}

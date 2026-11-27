@@ -5,5 +5,6 @@
   "prompt": "Steward sweep: read control/events.jsonl and out/, work through the waiting events under your current mode and rung.",
   "run_limit_s": 900,
   "kill_grace_s": 5,
+  "stop_settle_s": 30,
   "launch_env": {}
 }

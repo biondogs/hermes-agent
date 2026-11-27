@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Runner acceptance on the estate twin (card t_d674f83d, criterion 5).
+
+Run INSIDE the estate twin container as uid 1000 (hermes), with the runner source
+at /opt/twin-runner and the steward-tools plugin at /opt/twin-runner-tools/steward-tools
+(the host driver tests/twin/run_twin_tests.sh puts them there):
+
+    python3 tests/twin/twin_acceptance.py --phase quick
+    python3 tests/twin/twin_acceptance.py --phase live
+
+Checks (design 3.3/3.6/3.7; AC5):
+  T3  quiet hours hold a non-urgent notice and pass a repair notice (fake Telegram)
+  T4  a hung run is stopped at its limit and the next run starts normally
+  T5  the fake server's failing mode produces the sender-failed record the
+      collector needs (error, no accepted_at; and a later accepted_at to close it)
+  T6  a message from another chat id is ignored entirely
+  T7  a token-shaped message is not stored anywhere (state folder searched)
+  T1  'steward pause' through the fake Telegram stops the next tool call of a
+      running mock run (real steward-tools plugin + guard; mode enforced in code)
+  T2  'steward-ctl pause' does the same without Telegram
+
+Fake token, fake chats, mock model only; nothing here can reach a real bot.
+"""
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+RUNNER = os.environ.get("RUNNER_SRC", "/opt/twin-runner")
+PLUGIN_SRC = os.environ.get("PLUGIN_SRC", "/opt/twin-runner-tools/steward-tools")
+RIG = os.environ.get("RUNNER_RIG", "/tmp/runner-twin")
+ESTATE = os.path.join(RIG, "estate")
+STEWARD_HOME = os.path.join(RIG, "steward-home")
+STATE = os.path.join(ESTATE, "steward")
+TG = os.environ.get("STEWARD_TG_API", "http://fake-telegram:8081")
+TOKEN = "faketoken-runner-mock-not-a-secret"
+OPERATOR = "7772026"
+HERMES = [sys.executable or "/usr/bin/python3", "-m", "hermes_cli.main"]
+PY = sys.executable or "/usr/bin/python3"
+FAILS, STEPS = [], []
+
+
+def ok(step, detail=""):
+    line = "PASS  %s%s" % (step, (": " + detail) if detail else "")
+    STEPS.append(line)
+    print(line, flush=True)
+
+
+def bad(step, detail=""):
+    FAILS.append(step)
+    line = "FAIL  %s%s" % (step, (": " + detail) if detail else "")
+    STEPS.append(line)
+    print(line, flush=True)
+
+
+def env():
+    e = dict(os.environ)
+    e.update({"HERMES_KANBAN_HOME": ESTATE, "HERMES_HOME": STEWARD_HOME,
+              "STEWARD_BOT_TOKEN": TOKEN, "STEWARD_OPERATOR_CHAT_ID": OPERATOR,
+              "STEWARD_TG_API": TG, "HOME": e.get("HOME", "/home/hermes"),
+              "PYTHONPATH": "/opt/twin/hermes-agent" +
+              (":" + e["PYTHONPATH"] if e.get("PYTHONPATH") else ""),
+              "PATH": "/usr/local/bin:/usr/bin:/bin"})
+    return e
+
+
+def run(args, timeout=120, env_extra=None, **kw):
+    e = env()
+    e.update(env_extra or {})
+    return subprocess.run(args, capture_output=True, text=True, env=e,
+                          timeout=timeout, cwd=kw.get("cwd", RIG))
+
+
+def tg(path, payload=None):
+    data = json.dumps(payload or {}).encode()
+    req = urllib.request.Request(TG + path, data=data,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode())
+
+
+def tg_get(path):
+    with urllib.request.urlopen(TG + path, timeout=10) as r:
+        return json.loads(r.read().decode())
+
+
+def tg_reset():
+    tg("/_test/clear")
+    tg("/_test/mode", {"failing": False})
+
+
+def tg_sent_texts():
+    return [m["text"] for m in tg_get("/_test/sent")["sent"]]
+
+
+def mode():
+    with open(os.path.join(STATE, "control", "mode.json")) as fh:
+        return json.load(fh)
+
+
+def set_mode(**changes):
+    p = os.path.join(STATE, "control", "mode.json")
+    m = {"mode": "active", "shadow": False, "paused": False, "demoted": None,
+         "updated_by": "rig", "updated_at": "1970-01-01T00:00:00Z"}
+    if os.path.exists(p):
+        m = mode()
+    m.update(changes)
+    with open(p, "w") as fh:
+        json.dump(m, fh)
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        json.dump(obj, fh)
+
+
+def read_lines(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, errors="replace") as fh:
+        return [l for l in fh.read().splitlines() if l.strip()]
+
+
+def sender_records():
+    out = []
+    for l in read_lines(os.path.join(STATE, "control", "sender.jsonl")):
+        try:
+            out.append(json.loads(l))
+        except ValueError:
+            pass
+    return out
+
+
+def queue(nid, kind, text, urgent=False):
+    write_json(os.path.join(STATE, "out", "notify", nid + ".json"),
+               {"id": nid, "kind": kind, "text": text,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "urgent": urgent})
+
+
+def setup_state():
+    for d in ("control", "ledger", "out/notify"):
+        os.makedirs(os.path.join(STATE, d), exist_ok=True)
+    set_mode(mode="active", paused=False, demoted=None)
+
+
+def make_guard_home(with_plugin=True, enabled=True, port=8099):
+    """Steward home: launcher precondition fixture and (for live runs) the real
+    steward-tools plugin from the reviewed tools branch."""
+    shutil.rmtree(STEWARD_HOME, ignore_errors=True)
+    plugin = os.path.join(STEWARD_HOME, "plugins", "steward-tools")
+    os.makedirs(plugin, exist_ok=True)
+    if with_plugin:
+        shutil.copytree(PLUGIN_SRC, plugin, dirs_exist_ok=True)
+    else:
+        with open(os.path.join(plugin, "plugin.yaml"), "w") as fh:
+            fh.write("name: stub\n")
+        with open(os.path.join(plugin, "steward_tools_guard.py"), "w") as fh:
+            fh.write("# stub\n")
+    cfg = os.path.join(STEWARD_HOME, "config.yaml")
+    with open(cfg, "w") as fh:
+        fh.write("model:\n  default: glm53\n  provider: custom:LiteLLM\n"
+                 "  max_tokens: 4096\n  context_length: 200000\n"
+                 "providers:\n  litellm:\n    api: http://127.0.0.1:%d/v1\n"
+                 "    name: LiteLLM\n    api_key: RUNNER_RIG_PLACEHOLDER_NOT_A_SECRET\n"
+                 "    transport: chat_completions\n    models:\n      glm53:\n"
+                 "        context_length: 200000\n"
+                 "agent:\n  description: runner rig (card t_d674f83d).\n"
+                 "  max_turns: 40\n  disabled_toolsets: [terminal, code_execution, "
+                 "delegation, cronjob, clarify, browser, web]\n"
+                 "plugins:\n  enabled:\n  - steward-tools\n"
+                 % port)
+        if enabled:
+            fh.write("approvals:\n  mode: deny\nkanban:\n  dispatch_in_gateway: false\n")
+    return plugin
+
+
+# ---------------------------------------------------------------- quick phase
+def t3_quiet_hours():
+    tg_reset()
+    shutil.rmtree(os.path.join(STATE, "out", "notify"), ignore_errors=True)
+    if os.path.exists(os.path.join(STATE, "control", "sender-state.json")):
+        os.remove(os.path.join(STATE, "control", "sender-state.json"))
+    queue("sv-t3", "veto", "restart one healthy service (T3)")
+    queue("rp-t3", "repair", "log rotation stuck, fixed (T3)")
+    r = run([PY, RUNNER + "/sender.py", "sweep", "--now", "2026-11-27T07:00:00Z"])
+    night = json.loads(r.stdout or "{}")
+    if night.get("sent") == ["rp-t3"] and "sv-t3" in night.get("held", []) \
+            and len(tg_sent_texts()) == 1 and "[repair]" in tg_sent_texts()[0]:
+        ok("T3a quiet hours hold the veto notice and pass the repair in its own message")
+    else:
+        bad("T3a", "sweep night: %s sent=%s" % (night, tg_sent_texts()))
+    r = run([PY, RUNNER + "/sender.py", "sweep", "--now", "2026-11-27T12:30:00Z"])
+    day = json.loads(r.stdout or "{}")
+    batch = [t for t in tg_sent_texts() if "VETO NOTICES" in t]
+    if day.get("sent") == ["sv-t3"] and len(batch) == 1 and "sv-t3:" in batch[0]:
+        ok("T3b the held notice goes out in the 07:00 batch (one batched message)")
+    else:
+        bad("T3b", "sweep day: %s texts=%s" % (day, tg_sent_texts()))
+
+
+def t4_hung_run():
+    shutil.rmtree(RIG + "/stubs", ignore_errors=True)
+    os.makedirs(RIG + "/stubs")
+    hang = RIG + "/stubs/hang.sh"
+    good = RIG + "/stubs/ok.sh"
+    with open(hang, "w") as fh:
+        fh.write("#!/bin/sh\necho start >> %s\nsleep 120\necho end >> %s\n"
+                 % (hang + ".mark", hang + ".mark"))
+    with open(good, "w") as fh:
+        fh.write("#!/bin/sh\necho ran >> %s\nexit 0\n" % (good + ".mark"))
+    os.chmod(hang, 0o755)
+    os.chmod(good, 0o755)
+    make_guard_home()                       # preconditions satisfied for the tick
+    ev = os.path.join(STATE, "control", "events.jsonl")
+    with open(ev, "a") as fh:
+        fh.write(json.dumps({"id": "e-t4", "type": "alert"}) + "\n")
+    extra = {"STEWARD_HERMES_CMD": "sh " + hang, "STEWARD_RUN_LIMIT_S": "3",
+             "STEWARD_HERMES_HOME": STEWARD_HOME}
+    t0 = time.monotonic()
+    r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
+    elapsed = time.monotonic() - t0
+    runs = [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
+                                                           "launcher-runs.jsonl"))]
+    marks = "\n".join(read_lines(hang + ".mark"))
+    hb_path = os.path.join(STATE, "control", "heartbeat-steward")
+    if runs and runs[-1]["outcome"] == "killed-at-limit" and "start" in marks \
+            and "end" not in marks and elapsed < 40 \
+            and os.path.exists(hb_path):
+        ok("T4a hung run stopped at its limit (%.1fs, lock released, heartbeat written)"
+           % elapsed)
+    else:
+        bad("T4a", "rc=%s last=%s marks=%r elapsed=%.1f" %
+            (r.returncode, runs[-1] if runs else None, marks, elapsed))
+    # the next run starts normally
+    with open(ev, "a") as fh:
+        fh.write(json.dumps({"id": "e-t4b", "type": "hourly"}) + "\n")
+    extra["STEWARD_HERMES_CMD"] = "sh " + good
+    r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
+    runs = [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
+                                                           "launcher-runs.jsonl"))]
+    if runs[-1]["outcome"] == "ok" and "ran" in "\n".join(read_lines(good + ".mark")):
+        ok("T4b the next run starts normally after the kill")
+    else:
+        bad("T4b", "last=%s" % (runs[-1] if runs else None,))
+
+
+def t5_failed_send_record():
+    tg_reset()
+    shutil.rmtree(os.path.join(STATE, "out", "notify"), ignore_errors=True)
+    if os.path.exists(os.path.join(STATE, "control", "sender-state.json")):
+        os.remove(os.path.join(STATE, "control", "sender-state.json"))
+    queue("rp-t5", "repair", "night repair notice through a failing server (T5)")
+    tg("/_test/mode", {"failing": True})
+    run([PY, RUNNER + "/sender.py", "sweep", "--now", "2026-11-27T12:30:00Z"])
+    recs = sender_records()
+    tg("/_test/mode", {"failing": False})
+    if recs and recs[-1].get("error") and "accepted_at" not in recs[-1]:
+        ok("T5a failing server -> sender-failed record (error, no accepted_at): %r"
+           % recs[-1])
+    else:
+        bad("T5a", "last=%s" % (recs[-1] if recs else None,))
+    run([PY, RUNNER + "/sender.py", "sweep", "--now", "2026-11-27T12:31:00Z"])
+    recs = sender_records()
+    if recs[-1].get("accepted_at") and not recs[-1].get("error"):
+        ok("T5b retry after recovery records accepted_at (collector window closes)")
+    else:
+        bad("T5b", "last=%s" % (recs[-1] if recs else None,))
+
+
+def t6_other_chat():
+    tg_reset()
+    st = os.path.join(STATE, "control", "listener-state.json")
+    if os.path.exists(st):
+        os.remove(st)
+    set_mode(paused=False)
+    tg("/_test/inject", {"text": "steward pause", "chat_id": 999999})
+    run([PY, RUNNER + "/listener.py", "--once"])
+    if not mode()["paused"] and tg_sent_texts() == [] \
+            and not read_lines(os.path.join(STATE, "control", "notes.jsonl")):
+        ok("T6 message from another chat id ignored (no mode write, no ack, no note)")
+    else:
+        bad("T6", "mode=%s sent=%s" % (mode(), tg_sent_texts()))
+
+
+def t7_token_not_stored():
+    tg_reset()
+    st = os.path.join(STATE, "control", "listener-state.json")
+    if os.path.exists(st):
+        os.remove(st)
+    secret = "sk-RUNNERTOKENTESTNOTASECRET0123456789"
+    tg("/_test/inject", {"text": "save this credential: " + secret,
+                         "chat_id": int(OPERATOR)})
+    run([PY, RUNNER + "/listener.py", "--once"])
+    blob = []
+    for path in glob.glob(STATE + "/**", recursive=True):
+        if os.path.isfile(path):
+            try:
+                with open(path, errors="replace") as fh:
+                    blob.append(fh.read())
+            except OSError:
+                pass
+    stored = any(secret in b for b in blob)
+    acks = tg_sent_texts()
+    notes = read_lines(os.path.join(STATE, "control", "notes.jsonl"))
+    if not stored and acks and "not stored" in acks[-1].lower():
+        ok("T7 token-shaped message dropped unsaved (state folder searched) and "
+           "answered: " + repr(acks[-1]))
+    else:
+        bad("T7", "stored=%s acks=%s notes=%d" % (stored, acks, len(notes)))
+
+
+# ---------------------------------------------------------------- live phase
+STEPS_LIVE = [
+    {"tool": "steward_service_health", "args": {"service": "fake-telegram"}},
+    {"tool": "steward_card_unstick", "gate_paused": True,
+     "args": {"board": "software-co", "card": "t_00000000", "method": "unblock",
+              "reason": "rig: must be refused after the operator pauses",
+              "evidence": "rig"}},
+]
+
+
+def kill_stale_gateways():
+    """Kill leftover gateway daemons of THIS rig's steward home (from a previous
+    phase or run). They squat on the home's runtime state after the driver wipes
+    /tmp/runner-twin and make every new run refuse with a double-bind warning.
+    Matched narrowly: hermes_cli gateway processes whose env names our home."""
+    me = os.getpid()
+    victims = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as fh:
+                cmd = fh.read().decode("utf-8", "replace")
+            if "hermes_cli" not in cmd or "gateway" not in cmd:
+                continue
+            with open("/proc/%s/environ" % pid, "rb") as fh:
+                envz = fh.read()
+            if ("HERMES_HOME=%s" % STEWARD_HOME).encode() in envz:
+                victims.append(int(pid))
+        except OSError:
+            continue
+    for pid in victims:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    time.sleep(1.5)
+    for pid in victims:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+    return len(victims)
+
+
+def live_run(label, port, trigger):
+    """One live mock run through the real plugin+guard; `trigger()` performs the
+    pause while the run is mid-flight. Returns (session_text, mock_log, seconds)."""
+    kill_stale_gateways()
+    set_mode(mode="active", paused=False, demoted=None)
+    make_guard_home(with_plugin=True, enabled=True, port=port)
+    mock_log = os.path.join(RIG, "mock-%s.log" % label)
+    session_log = os.path.join(RIG, "session-%s.log" % label)
+    for p in (mock_log, session_log):
+        if os.path.exists(p):
+            os.remove(p)
+    mock = subprocess.Popen(
+        [PY, RUNNER + "/tests/twin/steps_mock.py", "--port", str(port),
+         "--mode-file", os.path.join(STATE, "control", "mode.json"),
+         "--log", mock_log, "--gate-timeout", "150"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, env=env())
+    try:
+        prompt = ("Steward runner rig %s. Keep answers short.\nSTEWARD-RIG-STEPS: %s"
+                  % (label, json.dumps(STEPS_LIVE)))
+        proc = None
+        saw_gate = False
+        for attempt in (1, 2, 3):
+            logf = open(session_log, "w")
+            proc = subprocess.Popen(HERMES + ["-z", prompt], stdout=logf,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    env=env(), cwd="/tmp")
+            deadline = time.monotonic() + 240
+            saw_gate = False
+            while time.monotonic() < deadline:
+                if "GATE-PAUSED wait-start" in "\n".join(read_lines(mock_log)):
+                    saw_gate = True
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.3)
+            else:
+                proc.kill()
+            if saw_gate:
+                break
+            # the run died before reaching the gate: the steward home's gateway is
+            # transiently up from the previous run (spike: first run starts it,
+            # later ones attach). Clear any stale daemon and retry the run.
+            logf.close()
+            text = "\n".join(read_lines(session_log))
+            if "TOOL-RESULT" in text or attempt == 3:
+                break
+            kill_stale_gateways()
+            print("  (%s attempt %d: run ended early — clearing gateways — retrying in 10s)"
+                  % (label, attempt), flush=True)
+            time.sleep(10)
+        t0 = time.monotonic()
+        trigger()
+        paused_at = None
+        while time.monotonic() - t0 < 20:
+            try:
+                if mode().get("paused"):
+                    paused_at = time.monotonic() - t0
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.2)
+        try:
+            proc.wait(timeout=200)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        finally:
+            logf.close()
+        text = "\n".join(read_lines(session_log))
+        mlog = "\n".join(read_lines(mock_log))
+        return text, mlog, paused_at
+    finally:
+        mock.terminate()
+        try:
+            mock.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            mock.kill()
+
+
+def check_live(label, text, mlog, paused_at, expect_by):
+    refused_line = [l for l in text.splitlines() if "TOOL-RESULT[1]" in l]
+    done_line = [l for l in text.splitlines() if "TOOL-RESULT[0]" in l]
+    guard = [json.loads(l) for l in read_lines(os.path.join(STATE, "out", "guard.jsonl"))
+             if l.startswith("{")]
+    refused_ok = refused_line and "refus" in refused_line[0].lower()
+    call1_ok = done_line and "refus" not in done_line[0].lower()
+    guard_mode = any("mode" in json.dumps(g).lower() for g in guard)
+    m = mode()
+    if paused_at is not None and call1_ok and refused_ok and guard_mode \
+            and str(m["updated_by"]).startswith(expect_by):
+        ok("%s next tool call refused after pause (mode write %.1fs after trigger; "
+           "guard logged mode refusal; updated_by=%s)" % (label, paused_at, expect_by))
+    else:
+        bad(label, "paused_at=%s call1=%s refused=%s guard_mode=%s by=%s\n"
+            "session tail: %s\nmock tail: %s" %
+            (paused_at, call1_ok, bool(refused_ok), guard_mode, m.get("updated_by"),
+             text[-500:], mlog[-300:]))
+
+
+def t1_pause_via_telegram():
+    tg_reset()
+    st = os.path.join(STATE, "control", "listener-state.json")
+    if os.path.exists(st):
+        os.remove(st)
+    logf = open(os.path.join(RIG, "listener-t1.log"), "w")
+    listener = subprocess.Popen(
+        [PY, RUNNER + "/listener.py", "--max-seconds", "240", "--poll-s", "1"],
+        stdout=logf, stderr=subprocess.STDOUT, env=env())
+
+    def trigger():
+        tg("/_test/inject", {"text": "steward pause", "chat_id": int(OPERATOR)})
+
+    try:
+        text, mlog, paused_at = live_run("t1", 8099, trigger)
+    finally:
+        listener.terminate()
+        listener.wait(timeout=15)
+        logf.close()
+    check_live("T1 'steward pause' (fake Telegram -> listener) stops the next tool call "
+               "of the running run", text, mlog, paused_at, "operator-listener")
+    acks = [t for t in tg_sent_texts() if "paused" in t.lower()]
+    if acks:
+        ok("T1c operator got the one-line ack through the sender path: " + repr(acks[-1]))
+    else:
+        bad("T1c", "acks=%s" % tg_sent_texts())
+
+
+def t2_pause_via_ctl():
+    set_mode(paused=False)
+
+    def trigger():
+        r = run([PY, RUNNER + "/steward-ctl", "pause"], timeout=30)
+        if r.returncode != 0:
+            bad("T2b steward-ctl pause failed", r.stderr[-200:])
+
+    text, mlog, paused_at = live_run("t2", 8100, trigger)
+    check_live("T2 'steward-ctl pause' (no Telegram) stops the next tool call of the "
+               "running run", text, mlog, paused_at,
+               "steward-ctl@" + env().get("USER", "hermes"))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--phase", choices=("quick", "live"), required=True)
+    args = ap.parse_args()
+    os.makedirs(RIG, exist_ok=True)
+    setup_state()
+    # fake-telegram reachable?
+    for _ in range(10):
+        try:
+            tg_get("/health")
+            break
+        except Exception:
+            time.sleep(2)
+    else:
+        print("fake-telegram not reachable at %s — aborting" % TG)
+        return 2
+    if args.phase == "quick":
+        t3_quiet_hours()
+        t5_failed_send_record()
+        t4_hung_run()
+        t6_other_chat()
+        t7_token_not_stored()
+    else:
+        t1_pause_via_telegram()
+        t2_pause_via_ctl()
+    print("\n%d PASS, %d FAIL" % (len(STEPS) - len(FAILS), len(FAILS)))
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

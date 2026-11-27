@@ -1,0 +1,31 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261127T193627Z ===
+image: hermes-estate-twin:latest id=sha256:sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=0
+hermes-agent head=51e779ed71b6
+host-home-absent: yes
+  (t1 attempt 1: run ended early — gateway settling — retrying in 25s)
+  (t1 attempt 2: run ended early — gateway settling — retrying in 25s)
+FAIL  T1 'steward pause' (fake Telegram -> listener) stops the next tool call of the running run: paused_at=1.0030596270225942 call1=[] refused=False guard_mode=False by=operator-listener
+session tail: ot published yet (its control socket has not answered))
+     Whether it will serve profile 'default' is unknown, so starting a second gateway
+     now could double-bind this profile's platforms. Nothing was started; this is a
+     transient state and a service supervisor will retry.
+     Take the host over (only from the home that launched it):  hermes gateway run --replace
+     Start anyway:  hermes gateway run --force
+Full log: tail -n 200 '/tmp/runner-twin/steward-home/logs/gateway-stdio.log'
+mock tail: 19:36:28 listening on 127.0.0.1:8099 mode_file=/tmp/runner-twin/estate/steward/control/mode.json
+PASS  T1c operator got the one-line ack through the sender path: "paused: the steward is read-only until 'steward resume'"
+  (t2 attempt 1: run ended early — gateway settling — retrying in 25s)
+  (t2 attempt 2: run ended early — gateway settling — retrying in 25s)
+FAIL  T2 'steward-ctl pause' (no Telegram) stops the next tool call of the running run: paused_at=0.060777980950661004 call1=[] refused=False guard_mode=False by=steward-ctl@hermes
+session tail: ot published yet (its control socket has not answered))
+     Whether it will serve profile 'default' is unknown, so starting a second gateway
+     now could double-bind this profile's platforms. Nothing was started; this is a
+     transient state and a service supervisor will retry.
+     Take the host over (only from the home that launched it):  hermes gateway run --replace
+     Start anyway:  hermes gateway run --force
+Full log: tail -n 200 '/tmp/runner-twin/steward-home/logs/gateway-stdio.log'
+mock tail: 19:37:40 listening on 127.0.0.1:8100 mode_file=/tmp/runner-twin/estate/steward/control/mode.json
+
+1 PASS, 2 FAIL
+phase live rc=1

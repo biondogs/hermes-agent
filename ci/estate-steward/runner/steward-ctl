@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""steward-ctl — pause, resume, status from a shell, with Telegram down.
+
+Writes the same control/mode.json the listener and collector write (design 3.6:
+"It writes the same file"), so ``steward-ctl pause`` stops the steward exactly like
+``steward pause`` on the phone would: every steward tool and the guard read that
+file before each call.
+
+Usage:
+    steward-ctl pause     # read-only until resume (paused=true)
+    steward-ctl resume    # clear the pause (paused=false)
+    steward-ctl status    # mode file, heartbeats, lock, last runs
+
+State root: $HERMES_KANBAN_HOME/steward/ (contract v2). Standard library only.
+"""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import runner_common as rc  # noqa: E402
+
+
+def _read_hb_age(path):
+    try:
+        with open(path) as fh:
+            raw = fh.read().strip()
+        if raw.isdigit():
+            return int(time.time()) - int(raw)
+    except OSError:
+        pass
+    return None
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(prog="steward-ctl",
+                                 description="pause/resume/status without Telegram")
+    ap.add_argument("command", choices=("pause", "resume", "status"))
+    args = ap.parse_args(argv)
+
+    paths = rc.Paths()
+    who = "steward-ctl@%s" % os.environ.get("USER", "?")
+    if args.command == "pause":
+        raw = rc.update_mode(paths, who, paused=True)
+        print("paused: steward is read-only until 'steward-ctl resume' or 'steward resume'")
+        print(json.dumps(raw))
+        return 0
+    if args.command == "resume":
+        raw = rc.update_mode(paths, who, paused=False)
+        print("resumed: paused=false (mode=%s, demoted=%s)" % (raw["mode"], raw["demoted"]))
+        print(json.dumps(raw))
+        return 0
+
+    # status
+    from launcher import Lock
+    lock = Lock(paths.launcher_lock)
+    active = not lock.try_acquire()
+    try:
+        mode = rc.read_mode(paths)
+        mode_problem = None
+    except (OSError, ValueError) as exc:
+        mode, mode_problem = None, str(exc)
+    runs = rc.read_jsonl(paths.launcher_runs, limit=3)
+    print(json.dumps({
+        "mode": mode,
+        "mode_problem": mode_problem,
+        "run_active": active,
+        "heartbeat_steward_age_s": _read_hb_age(paths.heartbeat_steward),
+        "heartbeat_collector_age_s": _read_hb_age(paths.heartbeat_collector),
+        "last_runs": runs,
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

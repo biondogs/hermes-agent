@@ -31,7 +31,7 @@ run_phase () {
     {
         echo "$RECEIPT_HEAD"
         echo "image: $IMAGE_TAG id=sha256:$IMAGE_SHA"
-        docker exec "$CONTAINER" bash -c \
+        docker exec -u 1000:1000 "$CONTAINER" bash -c \
           'echo "hostname=$(hostname) interpreter=$(python3 -V 2>&1) uid=$(id -u)"; \
            echo "hermes-agent head=$(cd /opt/twin/hermes-agent && git rev-parse --short HEAD)"; \
            echo -n "host-home-absent: "; [ ! -e /home/arch ] && echo yes || echo NO'
@@ -53,9 +53,54 @@ run_phase () {
     return $rc
 }
 
+# One launcher tick through the shipped twin unit script (systemd/twin/run.sh),
+# against the rig the in-container `serve` phase holds up (review item 7).
+run_unit () {
+    local log="$OUT/runner-twin-unit-$STAMP.log"
+    {
+        echo "$RECEIPT_HEAD"
+        echo "image: $IMAGE_TAG id=sha256:$IMAGE_SHA"
+        docker exec -u 1000:1000 "$CONTAINER" bash -c \
+          'echo "hostname=$(hostname) interpreter=$(python3 -V 2>&1) uid=$(id -u)"; \
+           echo -n "hermes on PATH for this account: "; command -v hermes || echo "no (rc 127)"; \
+           echo -n "host-home-absent: "; [ ! -e /home/arch ] && echo yes || echo NO'
+    } > "$log"
+    docker exec "$CONTAINER" rm -rf /opt/twin-runner /opt/twin-runner-tools /tmp/runner-twin /opt/twin-steward-runner
+    docker exec "$CONTAINER" mkdir -p /opt/twin-runner-tools
+    docker cp "$SRC" "$CONTAINER:/opt/twin-runner"
+    docker cp "$TOOLS_SRC/plugin/steward-tools" "$CONTAINER:/opt/twin-runner-tools/steward-tools"
+    docker exec "$CONTAINER" sh -c 'pkill -f steps_mock.py || true'
+    docker exec -d -u 1000:1000 -e HOME=/home/hermes -e USER=hermes \
+        -e RUNNER_SRC=/opt/twin-runner -e PLUGIN_SRC=/opt/twin-runner-tools/steward-tools \
+        "$CONTAINER" bash -c 'cd /opt/twin-runner && python3 tests/twin/twin_acceptance.py --phase serve --hold-s 110 > /tmp/runner-twin-serve.log 2>&1'
+    sleep 8
+    local steps='[{"tool": "steward_service_health", "args": {"service": "fake-telegram"}}]'
+    local rc=0 tick
+    for tick in 1 2; do
+        echo "--- tick $tick: KANBAN_HOME=/tmp/runner-twin/estate STEWARD_HOME=/tmp/runner-twin/steward-home sh systemd/twin/run.sh launcher" >> "$log"
+        set +e
+        SRC="$SRC" CONTAINER="$CONTAINER" KANBAN_HOME=/tmp/runner-twin/estate \
+          STEWARD_HOME=/tmp/runner-twin/steward-home STEWARD_RUN_LIMIT_S=90 \
+          STEWARD_PROMPT="Runner rig unit tick. Keep answers short.
+STEWARD-RIG-STEPS: $steps" \
+          sh "$SRC/systemd/twin/run.sh" launcher >> "$log" 2>&1
+        echo "tick $tick exit=$?" >> "$log"
+        set -e
+    done
+    echo "--- launcher-runs.jsonl, the run's session log, the heartbeat" >> "$log"
+    docker exec "$CONTAINER" sh -c 'cat /tmp/runner-twin/estate/steward/control/launcher-runs.jsonl; for f in /tmp/runner-twin/estate/steward/control/launcher-runs/*.log; do echo "== $f"; cat "$f"; echo; done; echo "heartbeat-steward: $(cat /tmp/runner-twin/estate/steward/control/heartbeat-steward 2>/dev/null)"' >> "$log" 2>&1
+    grep -q '"outcome":"ok"' "$log" || rc=1
+    grep -q 'tick 2 exit=0' "$log" || rc=1
+    grep -q 'idle: no events waiting' "$log" || rc=1
+    echo "phase unit rc=$rc (tick 1 must record outcome ok through run.sh; tick 2 must be idle)" >> "$log"
+    cp "$log" /dev/stdout
+    return $rc
+}
+
 case "$PHASE" in
     quick) run_phase quick ;;
     live)  run_phase live ;;
-    all)   run_phase quick && run_phase live ;;
-    *) echo "usage: run_twin_tests.sh quick|live|all" >&2; exit 2 ;;
+    unit)  run_unit ;;
+    all)   run_phase quick && run_phase live && run_unit ;;
+    *) echo "usage: run_twin_tests.sh quick|live|unit|all" >&2; exit 2 ;;
 esac

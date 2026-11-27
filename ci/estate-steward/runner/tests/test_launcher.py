@@ -6,7 +6,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helpers import RunnerCase  # noqa: E402
+from helpers import RunnerCase, make_steward_home  # noqa: E402
 import launcher as launcher_mod  # noqa: E402
 import runner_common as rc  # noqa: E402
 
@@ -23,15 +23,10 @@ class LauncherTest(RunnerCase):
         self._make_guard_loaded()
         os.environ["STEWARD_HERMES_HOME"] = self.steward_home
         os.environ["STEWARD_RUN_LIMIT_S"] = "300"
+        os.environ["STEWARD_RETRY_FIRST_S"] = "0"
 
     def _make_guard_loaded(self):
-        plugin = os.path.join(self.steward_home, "plugins", "steward-tools")
-        os.makedirs(plugin, exist_ok=True)
-        for name in ("plugin.yaml", "steward_tools_guard.py"):
-            with open(os.path.join(plugin, name), "w") as fh:
-                fh.write("# stub guard file\n")
-        with open(os.path.join(self.steward_home, "config.yaml"), "w") as fh:
-            fh.write("model:\n  default: glm53\nplugins:\n  enabled:\n  - steward-tools\n")
+        make_steward_home(self.steward_home)
 
     def _stub(self, name, template):
         path = os.path.join(self.tmp, name)

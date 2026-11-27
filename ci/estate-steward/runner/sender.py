@@ -5,16 +5,26 @@ Notices queue as one JSON file each under ``<state>/out/notify/`` (the steward a
 collector write queue files; this program consumes them):
 
     {"id": "sv-104", "kind": "veto|repair|unstick|digest|alert|other",
-     "text": "...", "at": "2026-11-27T12:00:00Z", "urgent": false}
+     "text": "...", "at": "2026-11-27T12:00:00Z", "urgent": false, "veto": false}
 
 Rules implemented here (design 3.3, 3.5, 3.6; card t_d674f83d AC2):
-  * veto notices are batched into ONE message per sweep;
+  * veto notices are batched into ONE message per sweep (split only when the batch
+    would pass Telegram's 4096-character limit);
   * every send attempt is recorded in ``control/sender.jsonl`` the moment Telegram's
-    server accepts the message (``accepted_at``) — the veto clock starts there; a
-    failed send records ``error`` and starts no clock, and the notice stays queued;
+    server accepts the message: ``{"id": <attempt>, "ids": [<notice ids>],
+    "accepted_at": ...}``. The veto clock starts there; ``ids`` is the key the
+    collector's clock reader looks in. A failed send records ``error`` and starts no
+    clock, and the notice stays queued;
+  * a notice accepted once is never sent again: its queue file moves to
+    ``out/notify/sent/`` and, whatever happens to the file, an id with an accepted
+    record in ``control/sender.jsonl`` is skipped;
+  * a notice the server refuses as such (HTTP 400) is set aside in
+    ``out/notify/rejected/`` with a record and does not hold up the others; any
+    other failure is trouble with sending and stops the sweep until the next one;
   * between 23:00 and 07:00 Eastern, non-urgent notices are held and go out in the
     first batch after 07:00; repair and unstick notices (and anything marked urgent)
-    go through at night, each in its own message.
+    go through at night, each in its own message;
+  * every message that carries a notice shows the notice id, so ``no <id>`` works.
 
 Also the single send path for other programs (the listener's acknowledgements and the
 collector's direct-mode alerts): ``sender.py send --kind K [--urgent]`` reads the
@@ -25,6 +35,8 @@ The bot token comes from the environment only and is never logged.
 Python 3 standard library only. No model call.
 """
 import argparse
+import errno
+import fcntl
 import glob
 import json
 import os
@@ -37,6 +49,62 @@ import runner_common as rc
 # unstick live work or repair something are announced at once)
 NIGHT_KINDS = ("repair", "unstick")
 BATCH_KIND = "veto"
+TG_LIMIT = 4096          # Bot API sendMessage limit, in UTF-16 code units
+SAFE_LIMIT = 3900        # what this program packs to
+BATCH_HEAD = "VETO NOTICES (reply 'no <id>' within 20 minutes to stop one)"
+
+
+def tg_len(text):
+    """Length as Telegram counts it (UTF-16 code units)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def clip(text, room):
+    """text cut to fit in ``room`` Telegram characters, with a marker saying so."""
+    if tg_len(text) <= room:
+        return text
+    mark = " ...[cut: the full text is in the notice file]"
+    keep = max(0, room - tg_len(mark))
+    while tg_len(text[:keep]) > room - tg_len(mark) and keep > 0:
+        keep -= 1                       # astral characters count double
+    return text[:keep] + mark
+
+
+def is_vetoable(notice):
+    return notice.get("kind") == BATCH_KIND or notice.get("veto") is True
+
+
+def passes_night(notice):
+    return bool(notice.get("urgent")) or notice.get("kind") in NIGHT_KINDS
+
+
+def single_text(notice):
+    """Own-message text. The id is always shown; a veto-able one says how to stop it."""
+    nid, kind = notice["id"], notice.get("kind", "notice")
+    tail = ("\n(reply 'no %s' within 20 minutes to stop it)" % nid) if is_vetoable(notice) else ""
+    head = "[%s] %s: " % (kind, nid)
+    return head + clip(str(notice.get("text", "")), SAFE_LIMIT - tg_len(head) - tg_len(tail)) + tail
+
+
+def pack_batch(vetoes):
+    """[(text, [notices])]: the veto batch as as few messages as fit the limit."""
+    room = SAFE_LIMIT - tg_len(BATCH_HEAD) - 16          # 16: ' [nn/nn]:' + newline
+    groups, cur, used = [], [], 0
+    for n in vetoes:
+        line = clip("%s: %s" % (n["id"], n.get("text", "")), room)
+        need = tg_len(line) + 1
+        if cur and used + need > room:
+            groups.append(cur)
+            cur, used = [], 0
+        cur.append((line, n))
+        used += need
+    if cur:
+        groups.append(cur)
+    out = []
+    for i, grp in enumerate(groups, 1):
+        head = BATCH_HEAD + (" [%d/%d]:" % (i, len(groups)) if len(groups) > 1 else ":")
+        out.append(("\n".join([head] + [line for line, _ in grp]), [n for _, n in grp]))
+    return out
 
 
 class Sender:
@@ -50,34 +118,59 @@ class Sender:
         rc.append_jsonl(self.paths.sender, rec)
 
     # -- low-level send -----------------------------------------------------
-    def send_text(self, text, kind="message", notices=None, attempt_id=None,
-                  chat_id=None):
+    def send_text(self, text, kind="message", ids=None, attempt_id=None, chat_id=None):
         """Send one message. On success records accepted_at and returns the
-        Telegram message id; on failure records the error and raises rc.TgError.
-        The record is written before the exception propagates, so a failed send
-        starts no veto clock and the collector's sender-failure window can open."""
+        Telegram message id; on failure records the error and raises rc.TgError
+        (``.rejected`` true when the server refused this message as such; the record
+        then carries ``set_aside``). The record is written before the exception
+        propagates, so a failed send starts no veto clock and the collector's
+        sender-failure window can open."""
         attempt_id = attempt_id or self._new_attempt_id()
         chat = chat_id if chat_id is not None else rc.operator_chat_id()
+        ids = [i for i in (ids or []) if i]
+        text = clip(text, TG_LIMIT - 60)
         try:
             result = rc.bot_call("sendMessage", {"chat_id": chat, "text": text})
         except rc.TgError as exc:
-            self._record({"id": attempt_id, "kind": kind, "notices": notices or [],
-                          "error": str(exc)})
+            rec = {"id": attempt_id, "kind": kind, "ids": ids, "error": str(exc)}
+            if exc.rejected:
+                rec["set_aside"] = True
+            self._record(rec)
             raise
         accepted = self.now_fn()
         msg_id = (result or {}).get("message_id")
-        self._record({"id": attempt_id, "kind": kind, "notices": notices or [],
+        self._record({"id": attempt_id, "kind": kind, "ids": ids,
                       "message_id": msg_id, "accepted_at": accepted})
         return msg_id
 
     def _new_attempt_id(self):
-        return "msg-%s-%04d" % (time.strftime("%Y%m%d%H%M%S", time.gmtime()),
-                                int(time.time() * 1000) % 10000)
+        return "msg-%s-%s" % (time.strftime("%Y%m%d%H%M%S", time.gmtime()),
+                              os.urandom(3).hex())
 
-    # -- queue sweep ----------------------------------------------------------
+    # -- queue ----------------------------------------------------------------
+    def _history(self):
+        """(accepted ids, set-aside ids) from control/sender.jsonl: the record of
+        truth for 'this notice was already dealt with', however old."""
+        accepted, aside = set(), set()
+        for rec in rc.read_jsonl(self.paths.sender):
+            ids = rec.get("ids") if isinstance(rec.get("ids"), list) else []
+            if rec.get("accepted_at") and not rec.get("error"):
+                accepted.update(ids)
+            elif rec.get("set_aside"):
+                aside.update(ids)
+        return accepted, aside
+
+    def _file_away(self, notice, folder):
+        """Move a dealt-with queue file out of the queue. Best effort: when the move
+        fails the id's record in sender.jsonl still keeps it from going out again."""
+        try:
+            os.makedirs(folder, exist_ok=True)
+            os.replace(notice["_path"], os.path.join(folder, os.path.basename(notice["_path"])))
+        except OSError:
+            pass
+
     def pending(self):
-        state = rc.read_json(self.paths.sender_state, {}) or {}
-        sent = set(state.get("sent_ids", []))
+        accepted, aside = self._history()
         out = []
         for path in sorted(glob.glob(os.path.join(self.paths.notify, "*.json"))):
             try:
@@ -85,75 +178,89 @@ class Sender:
                     notice = json.load(fh)
             except (OSError, ValueError):
                 continue
-            nid = notice.get("id") or os.path.basename(path)[:-5]
+            if not isinstance(notice, dict):
+                continue
+            nid = str(notice.get("id") or os.path.basename(path)[:-5])
             notice["id"] = nid
             notice["_path"] = path
-            if nid not in sent:
+            if nid in accepted:
+                self._file_away(notice, self.paths.notify_sent)
+            elif nid in aside:
+                self._file_away(notice, self.paths.notify_rejected)
+            else:
                 out.append(notice)
         return out
 
-    def _mark_sent(self, nid):
-        state = rc.read_json(self.paths.sender_state, {}) or {}
-        sent = state.get("sent_ids", [])
-        if nid not in sent:
-            sent.append(nid)
-        rc.atomic_write(self.paths.sender_state,
-                        json.dumps({"sent_ids": sent[-2000:],
-                                    "last_sweep": self.now_fn()}))
-
+    # -- sweep ------------------------------------------------------------------
     def sweep(self, now_utc=None):
-        """One sweep. Returns a summary dict (for logs and tests)."""
-        ny = rc.eastern_now(now_utc)
-        quiet = rc.is_quiet_hours(ny)
+        """One sweep. Returns a summary dict (for logs and tests). Only one sweep
+        runs at a time (control/sender.lock), so two timers cannot send a notice
+        twice."""
+        os.makedirs(self.paths.control, exist_ok=True)
+        with open(self.paths.sender_lock, "a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EACCES):
+                    return {"busy": True, "quiet": None, "sent": [], "held": [],
+                            "failed": [], "rejected": []}
+                raise
+            summary = self._sweep_locked(now_utc)
+            rc.atomic_write(self.paths.sender_state,
+                            json.dumps({"last_sweep": self.now_fn()}))
+            return summary
+
+    def _sweep_locked(self, now_utc):
+        quiet = rc.is_quiet_hours(rc.eastern_now(now_utc))
         notices = self.pending()
-        sent_msgs, held, failed = [], [], []
-        vetoes = [n for n in notices if n.get("kind") == BATCH_KIND and not n.get("urgent")]
-        veto_ids = {n["id"] for n in vetoes}
-        singles = [n for n in notices if n["id"] not in veto_ids]
+        sent, failed, rejected = [], [], []
+        summary = {"quiet": quiet, "sent": sent, "held": [], "failed": failed,
+                   "rejected": rejected}
 
-        def send_one(notice):
-            text = "[%s] %s" % (notice.get("kind", "notice"), notice.get("text", ""))
+        def deliver(text, kind, group):
+            """True = carry on with the queue; False = sending is in trouble, stop."""
+            ids = [n["id"] for n in group]
             try:
-                self.send_text(text, kind=notice.get("kind", "notice"),
-                               notices=[notice["id"]])
-                self._mark_sent(notice["id"])
-                sent_msgs.append(notice["id"])
+                self.send_text(text, kind=kind, ids=ids)
+            except rc.TgError as exc:
+                if not exc.rejected:
+                    failed.extend(ids)
+                    return False
+                if len(group) > 1:
+                    # the server refused the batch: send its items one by one, so
+                    # only the item it cannot take is set aside
+                    for n in group:
+                        if not deliver(single_text(n), n.get("kind", "notice"), [n]):
+                            return False
+                    return True
+                rejected.extend(ids)
+                self._file_away(group[0], self.paths.notify_rejected)
                 return True
-            except rc.TgError:
-                failed.append(notice["id"])
-                return False
+            for n in group:
+                self._file_away(n, self.paths.notify_sent)
+            sent.extend(ids)
+            return True
 
-        # night pass: repair/unstick/urgent first, each in its own message
-        for notice in singles:
-            if notice.get("urgent") or notice.get("kind") in NIGHT_KINDS:
-                if not send_one(notice):
-                    break                       # server trouble: stop, retry next sweep
+        night = [n for n in notices if passes_night(n)]
+        vetoes = [n for n in notices if n.get("kind") == BATCH_KIND and not passes_night(n)]
+        taken = {id(n) for n in night} | {id(n) for n in vetoes}
+        others = [n for n in notices if id(n) not in taken]
+
+        # repair / unstick / urgent: at once, day or night, each in its own message
+        for n in night:
+            if not deliver(single_text(n), n.get("kind", "notice"), [n]):
+                return summary
         if quiet:
-            held = [n["id"] for n in vetoes] + \
-                   [n["id"] for n in singles
-                    if not n.get("urgent") and n.get("kind") not in NIGHT_KINDS]
-            held = [i for i in held if i not in sent_msgs]
-            return {"quiet": True, "sent": sent_msgs, "held": held, "failed": failed}
-
-        # day: one batched message for all pending veto notices, then the rest
-        if vetoes:
-            lines = ["VETO NOTICES (reply 'no <id>' within 20 minutes to stop one):"]
-            lines += ["%s: %s" % (n["id"], n.get("text", "")) for n in vetoes]
-            try:
-                self.send_text("\n".join(lines), kind=BATCH_KIND,
-                               notices=[n["id"] for n in vetoes])
-                for n in vetoes:
-                    self._mark_sent(n["id"])
-                    sent_msgs.append(n["id"])
-            except rc.TgError:
-                failed += [n["id"] for n in vetoes]
-                return {"quiet": False, "sent": sent_msgs, "held": [], "failed": failed}
-        for notice in singles:
-            if notice.get("urgent") or notice.get("kind") in NIGHT_KINDS:
-                continue                        # already tried in the night pass
-            if not send_one(notice):
-                break
-        return {"quiet": False, "sent": sent_msgs, "held": [], "failed": failed}
+            summary["held"] = [n["id"] for n in vetoes + others]
+            return summary
+        # day: the veto batch (one message unless it would pass the limit), then the rest
+        for text, group in pack_batch(vetoes):
+            if not deliver(text, BATCH_KIND, group):
+                return summary
+        for n in others:
+            if not deliver(single_text(n), n.get("kind", "notice"), [n]):
+                return summary
+        return summary
 
 
 def main(argv=None):
@@ -188,20 +295,26 @@ def main(argv=None):
     if not text:
         print("sender send: empty message on stdin", file=sys.stderr)
         return 2
-    quiet = rc.is_quiet_hours(now_utc)
+    quiet = rc.is_quiet_hours(rc.eastern_now(now_utc))      # the EASTERN hour
     if quiet and not args.urgent and args.kind not in NIGHT_KINDS:
-        # hold it: queue it like any other notice so the 07:00 batch carries it
-        nid = args.nid or "held-%s" % int(time.time())
+        # hold it: queue it like any other notice so the 07:00 batch carries it.
+        # The name is unique per call (two calls in one second keep two files).
+        nid = args.nid or "held-%d-%s" % (int(time.time()), os.urandom(4).hex())
         queue = {"id": nid, "kind": args.kind, "text": text, "at": rc.now_iso(),
                  "urgent": False}
-        rc.atomic_write(os.path.join(paths.notify, nid + ".json"), json.dumps(queue))
+        if args.nid:
+            rc.atomic_write(os.path.join(paths.notify, nid + ".json"), json.dumps(queue))
+        else:
+            fd = os.open(os.path.join(paths.notify, nid + ".json"),
+                         os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(queue, fh)
         print(json.dumps({"held": nid, "quiet": True}))
         return 0
     try:
-        mid = sender.send_text(text, kind=args.kind,
-                               notices=[args.nid] if args.nid else None)
+        mid = sender.send_text(text, kind=args.kind, ids=[args.nid] if args.nid else None)
     except rc.TgError as exc:
-        print(json.dumps({"error": str(exc)}))
+        print(json.dumps({"error": str(exc), "rejected": exc.rejected}))
         return 1
     print(json.dumps({"sent": True, "message_id": mid}))
     return 0

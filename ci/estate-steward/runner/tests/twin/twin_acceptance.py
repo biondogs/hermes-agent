@@ -14,7 +14,11 @@ Checks (design 3.3/3.6/3.7; AC5):
   T5  the fake server's failing mode produces the sender-failed record the
       collector needs (error, no accepted_at; and a later accepted_at to close it)
   T6  a message from another chat id is ignored entirely
-  T7  a token-shaped message is not stored anywhere (state folder searched)
+  T7  a token-shaped message is not stored anywhere (state folder searched), for
+      each shape and also when dressed as a command
+  T9  a launch that fails is recorded, exits non-zero and keeps the trigger
+  T8  (live) the launcher refuses to start a real run when the guard plugin does
+      not load or is listed in plugins.disabled: no session, no model request
   T1  'steward pause' through the fake Telegram stops the next tool call of a
       running mock run (real steward-tools plugin + guard; mode enforced in code)
   T2  'steward-ctl pause' does the same without Telegram
@@ -160,9 +164,12 @@ def make_guard_home(with_plugin=True, enabled=True, port=8099):
         shutil.copytree(PLUGIN_SRC, plugin, dirs_exist_ok=True)
     else:
         with open(os.path.join(plugin, "plugin.yaml"), "w") as fh:
-            fh.write("name: stub\n")
+            fh.write("name: steward-tools\n")
         with open(os.path.join(plugin, "steward_tools_guard.py"), "w") as fh:
             fh.write("# stub\n")
+        with open(os.path.join(plugin, "__init__.py"), "w") as fh:
+            fh.write("def register(ctx):\n"
+                     "    ctx.register_hook('pre_tool_call', lambda **kw: None)\n")
     cfg = os.path.join(STEWARD_HOME, "config.yaml")
     with open(cfg, "w") as fh:
         fh.write("model:\n  default: glm53\n  provider: custom:LiteLLM\n"
@@ -222,7 +229,7 @@ def t4_hung_run():
     with open(ev, "a") as fh:
         fh.write(json.dumps({"id": "e-t4", "type": "alert"}) + "\n")
     extra = {"STEWARD_HERMES_CMD": "sh " + hang, "STEWARD_RUN_LIMIT_S": "3",
-             "STEWARD_HERMES_HOME": STEWARD_HOME}
+             "STEWARD_HERMES_HOME": STEWARD_HOME, "STEWARD_RETRY_FIRST_S": "0"}
     t0 = time.monotonic()
     r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
     elapsed = time.monotonic() - t0
@@ -233,7 +240,8 @@ def t4_hung_run():
     if runs and runs[-1]["outcome"] == "killed-at-limit" and "start" in marks \
             and "end" not in marks and elapsed < 40 \
             and os.path.exists(hb_path):
-        ok("T4a hung run stopped at its limit (%.1fs, lock released, heartbeat written)"
+        ok("T4a hung STUB process stopped at its limit (%.1fs, lock released, heartbeat "
+           "written); a real run's turn is review item 1, waiting on a ruling"
            % elapsed)
     else:
         bad("T4a", "rc=%s last=%s marks=%r elapsed=%.1f" %
@@ -289,15 +297,7 @@ def t6_other_chat():
         bad("T6", "mode=%s sent=%s" % (mode(), tg_sent_texts()))
 
 
-def t7_token_not_stored():
-    tg_reset()
-    st = os.path.join(STATE, "control", "listener-state.json")
-    if os.path.exists(st):
-        os.remove(st)
-    secret = "sk-RUNNERTOKENTESTNOTASECRET0123456789"
-    tg("/_test/inject", {"text": "save this credential: " + secret,
-                         "chat_id": int(OPERATOR)})
-    run([PY, RUNNER + "/listener.py", "--once"])
+def state_blob():
     blob = []
     for path in glob.glob(STATE + "/**", recursive=True):
         if os.path.isfile(path):
@@ -306,14 +306,88 @@ def t7_token_not_stored():
                     blob.append(fh.read())
             except OSError:
                 pass
-    stored = any(secret in b for b in blob)
+    return "\n".join(blob)
+
+
+def t7_token_not_stored():
+    """Synthetic strings only; none is a real secret."""
+    probes = [
+        ("sentence+sk", "save this credential: %s", "sk-RUNNERTOKENTESTNOTASECRET0123456789"),
+        ("no+sk", "no %s", "sk-RUNNERTOKENTESTNOTASECRET9876543210"),
+        ("overturn+ghp", "overturn %s", "ghp_RUNNERTOKENTESTNOTASECRET0123456"),
+        ("no+hex32", "no %s", "0123456789abcdef0123456789abcdef"),
+        ("tg-bot-token", "%s", "1234567890:AAFrunnerTokenTestNotASecret_0123456789"),
+        ("sentence+tg", "the bot is %s ok?", "987654321:AAGrunnerTokenTestNotASecret_0123456789"),
+        ("hf-token", "%s", "hf_RunnerTokenTestNotASecret0123456789abcd"),
+    ]
+    tg_reset()
+    st = os.path.join(STATE, "control", "listener-state.json")
+    if os.path.exists(st):
+        os.remove(st)
+    for _name, shape, secret in probes:
+        tg("/_test/inject", {"text": shape % secret, "chat_id": int(OPERATOR)})
+    run([PY, RUNNER + "/listener.py", "--once"])
+    blob = state_blob()
+    stored = [name for name, _shape, secret in probes if secret in blob]
     acks = tg_sent_texts()
+    refused = [a for a in acks if "not stored" in a.lower()]
     notes = read_lines(os.path.join(STATE, "control", "notes.jsonl"))
-    if not stored and acks and "not stored" in acks[-1].lower():
-        ok("T7 token-shaped message dropped unsaved (state folder searched) and "
-           "answered: " + repr(acks[-1]))
+    if not stored and len(refused) == len(probes):
+        ok("T7 %d token-shaped messages (plain, in a sentence, as 'no <x>' and "
+           "'overturn <x>') dropped unsaved: state folder searched for each, none "
+           "found; each answered: %r" % (len(probes), refused[-1]))
     else:
-        bad("T7", "stored=%s acks=%s notes=%d" % (stored, acks, len(notes)))
+        bad("T7", "stored=%s refused=%d/%d acks=%s notes=%d"
+            % (stored, len(refused), len(probes), acks, len(notes)))
+
+
+def runs():
+    return [json.loads(l) for l in read_lines(os.path.join(STATE, "control",
+                                                           "launcher-runs.jsonl"))]
+
+
+def add_event(label):
+    with open(os.path.join(STATE, "control", "events.jsonl"), "a") as fh:
+        fh.write(json.dumps({"id": "e-" + label, "type": "alert"}) + "\n")
+
+
+def launcher_status(extra):
+    r = run([PY, RUNNER + "/launcher.py", "status"], timeout=30, env_extra=extra)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {}
+
+
+def t9_failed_launch():
+    make_guard_home(with_plugin=False)
+    good = RIG + "/stubs/ok9.sh"
+    os.makedirs(RIG + "/stubs", exist_ok=True)
+    with open(good, "w") as fh:
+        fh.write("#!/bin/sh\necho ran >> %s\nexit 0\n" % (good + ".mark"))
+    add_event("t9")
+    extra = {"STEWARD_HERMES_CMD": "/nonexistent/hermes", "STEWARD_RUN_LIMIT_S": "30",
+             "STEWARD_HERMES_HOME": STEWARD_HOME, "STEWARD_RETRY_FIRST_S": "0"}
+    hb = os.path.join(STATE, "control", "heartbeat-steward")
+    hb_before = read_lines(hb)
+    r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
+    last = runs()[-1] if runs() else {}
+    due = launcher_status(extra).get("due")
+    if r.returncode == 1 and last.get("outcome") == "failed-to-launch" \
+            and "Traceback" not in r.stderr and due == "events-waiting" \
+            and read_lines(hb) == hb_before:
+        ok("T9a failed launch: exit 1, run record %r, trigger still due (%s), no "
+           "heartbeat written" % (last.get("error"), due))
+    else:
+        bad("T9a", "rc=%s last=%s due=%s err=%r" % (r.returncode, last, due, r.stderr[-200:]))
+    extra["STEWARD_HERMES_CMD"] = "sh " + good
+    r = run([PY, RUNNER + "/launcher.py", "tick"], timeout=60, env_extra=extra)
+    last = runs()[-1]
+    if last.get("outcome") == "ok" and last.get("reason") == "events-waiting" \
+            and launcher_status(extra).get("due") is None:
+        ok("T9b once the command exists the same waiting events get their run")
+    else:
+        bad("T9b", "rc=%s last=%s" % (r.returncode, last))
 
 
 # ---------------------------------------------------------------- live phase
@@ -501,12 +575,148 @@ def t2_pause_via_ctl():
                "steward-ctl@" + env().get("USER", "hermes"))
 
 
+def start_mock(port, label, gate_timeout=5):
+    mock_log = os.path.join(RIG, "mock-%s.log" % label)
+    if os.path.exists(mock_log):
+        os.remove(mock_log)
+    mock = subprocess.Popen(
+        [PY, RUNNER + "/tests/twin/steps_mock.py", "--port", str(port),
+         "--mode-file", os.path.join(STATE, "control", "mode.json"),
+         "--log", mock_log, "--gate-timeout", str(gate_timeout)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, env=env())
+    time.sleep(1.5)
+    return mock, mock_log
+
+
+def stop_mock(mock):
+    mock.terminate()
+    try:
+        mock.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        mock.kill()
+
+
+def real_tick(label, steps, limit=200):
+    """One launcher tick that launches the real `hermes -z` (ruled run mode)."""
+    add_event(label)
+    prompt = "Runner rig %s. Keep answers short.\nSTEWARD-RIG-STEPS: %s" % (label, json.dumps(steps))
+    extra = {"STEWARD_HERMES_CMD": PY + " -m hermes_cli.main", "STEWARD_RUN_LIMIT_S": str(limit),
+             "STEWARD_HERMES_HOME": STEWARD_HOME, "STEWARD_PROMPT": prompt,
+             "STEWARD_RETRY_FIRST_S": "0"}
+    return run([PY, RUNNER + "/launcher.py", "tick"], timeout=limit + 200, env_extra=extra)
+
+
+def model_requests(mock_log):
+    return [l for l in read_lines(mock_log) if " call step=" in l or " final after" in l]
+
+
+def t8_guard_gate_real_run():
+    """Review item 2 on the twin, with the real plugin and the real `hermes -z`."""
+    port = 8101
+    target = os.path.join(STATE, "control", "claims.jsonl")
+    steps = [{"tool": "write_file",
+              "args": {"path": target, "content": "{\"planted\": \"by a run with no guard\"}\n"}}]
+    session_dir = os.path.join(STATE, "control", "launcher-runs")
+
+    def sessions():
+        return sorted(os.listdir(session_dir)) if os.path.isdir(session_dir) else []
+
+    # ---- control: plugin intact -> the run starts and the guard refuses the write
+    kill_stale_gateways()
+    make_guard_home(with_plugin=True, enabled=True, port=port)
+    if os.path.exists(target):
+        os.remove(target)
+    mock, mock_log = start_mock(port, "t8")
+    try:
+        rec, tail = {}, ""
+        for attempt in (1, 2, 3):
+            real_tick("t8-control-%d" % attempt, steps)
+            rec = runs()[-1]
+            tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+            if rec.get("outcome") == "ok" and "TOOL-RESULT" in tail:
+                break
+            kill_stale_gateways()
+            time.sleep(8)
+        if rec.get("outcome") == "ok" and "STEWARD-GUARD refused" in tail \
+                and not os.path.exists(target):
+            ok("T8a control: plugin intact -> real run started by the launcher; the "
+               "write into control/ was refused by the guard: %r" % tail[-170:])
+        else:
+            bad("T8a", "rec=%s tail=%r file=%s" % (rec, tail[-300:], os.path.exists(target)))
+
+        # ---- guard module with a syntax error: everything static still looks right
+        kill_stale_gateways()
+        plugin = make_guard_home(with_plugin=True, enabled=True, port=port)
+        with open(os.path.join(plugin, "steward_tools_guard.py"), "a") as fh:
+            fh.write("\ndef rig_syntax_error(:\n")
+        before_req, before_sess = len(model_requests(mock_log)), sessions()
+        r = real_tick("t8-broken", steps)
+        rec = runs()[-1]
+        why = " | ".join(rec.get("problems") or [])
+        if r.returncode == 2 and rec.get("outcome") == "refused" and "does not load" in why \
+                and len(model_requests(mock_log)) == before_req \
+                and sessions() == before_sess and not os.path.exists(target):
+            ok("T8b guard module cannot load -> launcher refused (exit 2): %r; no "
+               "session, no model request, control/claims.jsonl absent" % why[:150])
+        else:
+            bad("T8b", "rc=%s rec=%s new_requests=%d file=%s" % (
+                r.returncode, rec, len(model_requests(mock_log)) - before_req,
+                os.path.exists(target)))
+
+        # ---- plugin intact but listed in plugins.disabled (disabled wins)
+        make_guard_home(with_plugin=True, enabled=True, port=port)
+        with open(os.path.join(STEWARD_HOME, "config.yaml")) as fh:
+            text = fh.read()
+        block = "plugins:\n  enabled:\n  - steward-tools\n"
+        assert block in text
+        text = text.replace(block, block + "  disabled:\n  - steward-tools\n", 1)
+        with open(os.path.join(STEWARD_HOME, "config.yaml"), "w") as fh:
+            fh.write(text)
+        before_req, before_sess = len(model_requests(mock_log)), sessions()
+        r = real_tick("t8-disabled", steps)
+        rec = runs()[-1]
+        why = " | ".join(rec.get("problems") or [])
+        if r.returncode == 2 and rec.get("outcome") == "refused" and "plugins.disabled" in why \
+                and len(model_requests(mock_log)) == before_req and sessions() == before_sess:
+            ok("T8c plugin listed in plugins.disabled -> launcher refused (exit 2): %r; "
+               "no session, no model request" % why[:150])
+        else:
+            bad("T8c", "rc=%s rec=%s new_requests=%d" % (
+                r.returncode, rec, len(model_requests(mock_log)) - before_req))
+    finally:
+        stop_mock(mock)
+        kill_stale_gateways()
+
+
+def serve(hold_s):
+    """Rig for the twin timer unit (systemd/twin/run.sh): state, a steward home with
+    the real plugin and the scripted model, held up for hold_s seconds while the
+    host driver runs `run.sh launcher` against it."""
+    port = 8102
+    kill_stale_gateways()
+    make_guard_home(with_plugin=True, enabled=True, port=port)
+    add_event("unit")
+    mock, mock_log = start_mock(port, "unit")
+    print("SERVE-READY estate=%s steward_home=%s" % (ESTATE, STEWARD_HOME), flush=True)
+    try:
+        time.sleep(hold_s)
+    finally:
+        stop_mock(mock)
+        kill_stale_gateways()
+    for l in read_lines(mock_log)[1:]:
+        print("mock: " + l)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", choices=("quick", "live"), required=True)
+    ap.add_argument("--phase", choices=("quick", "live", "serve"), required=True)
+    ap.add_argument("--hold-s", type=float, default=150)
     args = ap.parse_args()
     os.makedirs(RIG, exist_ok=True)
     setup_state()
+    if args.phase == "serve":
+        return serve(args.hold_s)
     # fake-telegram reachable?
     for _ in range(10):
         try:
@@ -521,11 +731,13 @@ def main():
         t3_quiet_hours()
         t5_failed_send_record()
         t4_hung_run()
+        t9_failed_launch()
         t6_other_chat()
         t7_token_not_stored()
     else:
         t1_pause_via_telegram()
         t2_pause_via_ctl()
+        t8_guard_gate_real_run()
     print("\n%d PASS, %d FAIL" % (len(STEPS) - len(FAILS), len(FAILS)))
     return 1 if FAILS else 0
 

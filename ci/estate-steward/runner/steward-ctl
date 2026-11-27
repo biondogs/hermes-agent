@@ -43,13 +43,20 @@ def main(argv=None):
     paths = rc.Paths()
     who = "steward-ctl@%s" % os.environ.get("USER", "?")
     if args.command == "pause":
-        raw = rc.update_mode(paths, who, paused=True)
+        raw, failsafe = rc.set_pause(paths, who)
         print("paused: steward is read-only until 'steward-ctl resume' or 'steward resume'")
+        if failsafe:
+            print("note: control/mode.json was missing or malformed; wrote the fail-safe "
+                  "(%s)" % rc.describe_mode(raw))
         print(json.dumps(raw))
         return 0
     if args.command == "resume":
-        raw = rc.update_mode(paths, who, paused=False)
-        print("resumed: paused=false (mode=%s, demoted=%s)" % (raw["mode"], raw["demoted"]))
+        try:
+            raw = rc.clear_pause(paths, who)
+        except rc.ModeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print("resumed: the pause is lifted; now %s" % rc.describe_mode(raw))
         print(json.dumps(raw))
         return 0
 

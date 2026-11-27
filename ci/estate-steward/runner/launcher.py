@@ -5,20 +5,25 @@ A small program with no AI in it (design 3.1, 3.7; card t_d674f83d AC1; run mode
 fixed by the orchestrator ruling on t_b0a81554 / spike t_9b395c29):
 
   * starts one steward run when events are waiting (control/events.jsonl grew since
-    the last run) or at the top of each hour;
+    the last run that finished ``ok``) or at the top of each hour;
   * run mode: ``HERMES_HOME=<steward home> HERMES_KANBAN_HOME=<estate home>
     hermes -z "<prompt>"`` — never ``hermes -p estate-steward -z``, never
     ``gateway.standalone``;
   * one run at a time: an flock on control/launcher.lock held for the child's life;
   * a run that passes the limit (default 900 s, env STEWARD_RUN_LIMIT_S for tests)
     is killed (whole process group) and the lock is released;
-  * refuses to start when the guard plugin is not loaded in the steward home or
-    control/mode.json is unreadable/malformed (the guard fails closed too — this is
-    the launcher's own gate from design 7, M0 spike item 2 fallback);
+  * refuses to start (no process, no session, no model request) when the guard
+    plugin is not enabled, is disabled, or does not load in the steward home, or
+    when control/mode.json is unreadable/malformed;
   * writes control/heartbeat-steward (epoch seconds as text) after every run, and
-    appends a run record to control/launcher-runs.jsonl.
+    appends a run record to control/launcher-runs.jsonl;
   * a headless run that exits 3 (approval prompt reached; "Input required; detached
-    without cancelling") is recorded as a failed run.
+    without cancelling") is recorded as a failed run;
+  * a launch that fails (command missing, not executable) is recorded as
+    ``failed-to-launch`` and exits non-zero;
+  * only a run that ends ``ok`` marks the waiting events and the hour as swept.
+    After any other ending the same trigger stays due and is retried, the first
+    retry at the next minute tick (45 s) and then at doubling intervals up to 15 min.
 
 Config: runner.json next to this file (env STEWARD_LAUNCHER_CONFIG to override);
 env wins over the file: STEWARD_HERMES_CMD, STEWARD_RUN_LIMIT_S, STEWARD_PROMPT,
@@ -40,6 +45,8 @@ from datetime import datetime, timezone
 import runner_common as rc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+GUARD_PLUGIN = "steward-tools"
+GUARD_HOOK = "pre_tool_call"
 DEFAULTS = {
     "hermes_cmd": ["hermes"],
     "steward_home": "",
@@ -48,6 +55,10 @@ DEFAULTS = {
     "run_limit_s": 900,          # design 3.7: the launcher stops a run at 15 minutes
     "kill_grace_s": 5,
     "launch_env": {},            # extra env for the child (never secret material)
+    "preflight_python": "",      # interpreter for the guard load check ("" = automatic)
+    "preflight_timeout_s": 30,
+    "retry_first_s": 45,         # wait after a run that did not end ok ...
+    "retry_max_s": 900,          # ... doubling up to this
 }
 
 
@@ -65,36 +76,164 @@ def load_config():
         cfg["prompt"] = os.environ["STEWARD_PROMPT"]
     if os.environ.get("STEWARD_HERMES_HOME", "").strip():
         cfg["steward_home"] = os.environ["STEWARD_HERMES_HOME"]
+    if os.environ.get("STEWARD_RETRY_FIRST_S", "").strip():
+        cfg["retry_first_s"] = float(os.environ["STEWARD_RETRY_FIRST_S"])
     return cfg
 
 
+def launch_env(paths, cfg):
+    env = dict(os.environ)
+    env["HERMES_HOME"] = os.path.abspath(os.path.expanduser(cfg["steward_home"]))
+    env["HERMES_KANBAN_HOME"] = paths.home                    # contract v2 state root
+    env.update({k: str(v) for k, v in (cfg.get("launch_env") or {}).items()})
+    return env
+
+
 # ------------------------------------------------------------------ preconditions
-def guard_load_problems(steward_home):
+def plugin_lists(text):
+    """(enabled, disabled, certain) from the top-level ``plugins:`` block of a
+    config.yaml. A small reader for the two shapes Hermes writes (block lists and
+    one-line flow lists). ``certain`` is False when the guard plugin's name appears
+    in the block somewhere this reader did not attribute to either list: the
+    launcher then refuses rather than guess."""
+    lists = {"enabled": set(), "disabled": set()}
+    block, in_block, key, key_indent = [], False, None, 0
+
+    def flow_items(body):
+        return [i.strip().strip("'\"") for i in body.split(",") if i.strip()]
+
+    for raw in text.splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", raw).rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        body = line.strip()
+        if indent == 0:
+            in_block = bool(re.match(r"^plugins\s*:", body))
+            key = None
+            if in_block:
+                block.append(body)
+                for m in re.finditer(r"\b(enabled|disabled)\s*:\s*\[([^\]]*)\]", body):
+                    lists[m.group(1)].update(flow_items(m.group(2)))
+            continue
+        if not in_block:
+            continue
+        block.append(body)
+        m = re.match(r"^(enabled|disabled)\s*:\s*(.*)$", body)
+        if m:
+            key, key_indent = m.group(1), indent
+            rest = m.group(2).strip()
+            fm = re.match(r"^\[([^\]]*)\]$", rest)
+            if fm:
+                lists[key].update(flow_items(fm.group(1)))
+                key = None
+            elif rest:
+                key = None                       # a shape this reader does not know
+            continue
+        if body.startswith("-") and key and indent >= key_indent:
+            lists[key].add(body[1:].strip().strip("'\""))
+            continue
+        key = None
+    name = re.escape(GUARD_PLUGIN)
+    mentions = len(re.findall(r"(?<![\w-])%s(?![\w-])" % name, "\n".join(block)))
+    attributed = (GUARD_PLUGIN in lists["enabled"]) + (GUARD_PLUGIN in lists["disabled"])
+    return lists["enabled"], lists["disabled"], mentions == attributed
+
+
+# Runs in a child interpreter: load the plugin exactly as its files stand in the
+# steward home and let it register against a recording stand-in. A syntax error, a
+# failed import or a missing guard hook all show here, before any run exists.
+PREFLIGHT = r'''
+import importlib.util, json, os, sys
+d = sys.argv[1]
+class Ctx:
+    def __init__(self):
+        self.hooks, self.tools = [], []
+    def register_tool(self, *a, **k):
+        self.tools.append(k.get("name") or (a[0] if a else "?"))
+    def register_hook(self, name, *a, **k):
+        self.hooks.append(name)
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+spec = importlib.util.spec_from_file_location(
+    "steward_tools_preflight", os.path.join(d, "__init__.py"), submodule_search_locations=[d])
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
+ctx = Ctx()
+mod.register(ctx)
+print("PREFLIGHT " + json.dumps({"hooks": ctx.hooks, "tools": len(ctx.tools)}))
+'''
+
+
+def preflight_python(cfg):
+    if cfg.get("preflight_python"):
+        return cfg["preflight_python"]
+    first = (cfg.get("hermes_cmd") or [""])[0]
+    if os.path.basename(first).startswith("python"):
+        return first                     # the interpreter the run itself will use
+    return sys.executable or "python3"
+
+
+def guard_load_problems(steward_home, cfg=None, env=None):
     """Reasons the guard plugin is considered not loaded (empty list = fine).
 
-    Checked statically before launching: the guard ships as the steward-tools plugin
-    (tools card, contract's part list); its entry point and its hook file must exist
-    in the steward home's plugin dir, and the home's config.yaml must list
-    steward-tools among the plugins to load. This is the launcher-side half of
-    design 7 M0 item 2's fallback: 'the launcher refuses to start a run if the
-    guard is not loaded'."""
+    Three checks, all before anything is launched (design 7 M0 item 2 fallback: 'the
+    launcher refuses to start a run if the guard is not loaded'):
+      1. the plugin's files are in the steward home;
+      2. the home's config.yaml enables it and does not disable it
+         (``plugins.disabled`` wins over ``plugins.enabled`` in Hermes);
+      3. the plugin actually loads and registers its ``pre_tool_call`` guard hook,
+         tried in a child interpreter.
+    """
+    cfg = cfg or DEFAULTS
     problems = []
-    plugin_dir = os.path.join(steward_home, "plugins", "steward-tools")
-    for name in ("plugin.yaml", "steward_tools_guard.py"):
+    plugin_dir = os.path.join(steward_home, "plugins", GUARD_PLUGIN)
+    for name in ("plugin.yaml", "__init__.py", "steward_tools_guard.py"):
         if not os.path.isfile(os.path.join(plugin_dir, name)):
-            problems.append("guard plugin file missing: plugins/steward-tools/%s" % name)
-    cfg_path = os.path.join(steward_home, "config.yaml")
+            problems.append("guard plugin file missing: plugins/%s/%s" % (GUARD_PLUGIN, name))
     try:
-        with open(cfg_path) as fh:
+        with open(os.path.join(steward_home, "config.yaml")) as fh:
             text = fh.read()
     except OSError:
         problems.append("steward home config.yaml unreadable")
         return problems
-    enabled = re.search(r"(?ms)^plugins:\s*\n(?:^[ \t].*\n?)*", text)
-    block = enabled.group(0) if enabled else ""
-    if not re.search(r"(?m)^\s*-\s*steward-tools\s*(#.*)?$", block):
-        problems.append("steward home config.yaml does not list steward-tools under plugins")
-    return problems
+    enabled, disabled, certain = plugin_lists(text)
+    if GUARD_PLUGIN in disabled:
+        problems.append("steward home config.yaml lists %s under plugins.disabled "
+                        "(disabled wins over enabled)" % GUARD_PLUGIN)
+    if GUARD_PLUGIN not in enabled:
+        problems.append("steward home config.yaml does not list %s under plugins.enabled"
+                        % GUARD_PLUGIN)
+    if not certain:
+        problems.append("steward home config.yaml: the plugins block names %s in a way "
+                        "this launcher cannot read with certainty" % GUARD_PLUGIN)
+    if problems:
+        return problems
+    child_env = dict(env or os.environ)
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run([preflight_python(cfg), "-c", PREFLIGHT, plugin_dir],
+                              capture_output=True, text=True, env=child_env,
+                              stdin=subprocess.DEVNULL, cwd=plugin_dir,
+                              timeout=float(cfg.get("preflight_timeout_s", 30)))
+    except subprocess.TimeoutExpired:
+        return ["guard plugin does not load: the load check timed out"]
+    except OSError as exc:
+        return ["guard plugin load check could not run: %s" % exc.strerror]
+    report = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("PREFLIGHT "):
+            try:
+                report = json.loads(line[len("PREFLIGHT "):])
+            except ValueError:
+                report = None
+    if proc.returncode != 0 or not isinstance(report, dict):
+        tail = (proc.stderr.strip().splitlines() or ["no output"])[-1][:200]
+        return ["guard plugin does not load: %s" % tail]
+    if GUARD_HOOK not in (report.get("hooks") or []):
+        return ["guard plugin loads but registers no %s hook" % GUARD_HOOK]
+    return []
 
 
 def mode_read_problem(paths):
@@ -165,40 +304,56 @@ class Launcher:
         self.log = log
 
     def state(self):
-        return rc.read_json(self.paths.launcher_state, {}) or {}
+        st = rc.read_json(self.paths.launcher_state, {})
+        return st if isinstance(st, dict) else {}
+
+    def _events_size(self):
+        try:
+            return os.path.getsize(self.paths.events)
+        except OSError:
+            return 0
 
     def trigger_reason(self, now=None):
         """None, or why a run is due: events waiting / top of the hour."""
         now = now or datetime.now(timezone.utc)
         st = self.state()
-        try:
-            size = os.path.getsize(self.paths.events)
-        except OSError:
-            size = 0
-        if size > int(st.get("events_offset", 0)):
+        size = self._events_size()
+        offset = int(st.get("events_offset", 0) or 0)
+        if size > offset or (0 < size < offset):       # grew, or was rotated
             return "events-waiting"
         if hour_key(now) != st.get("last_hourly"):
             return "hourly"
         return None
 
-    def run_once(self, reason):
-        """Refuse or supervise one steward run to completion / kill. Returns the
-        run record."""
-        started = rc.now_iso()
-        # watermark first: events that arrive during the run belong to the next one
-        try:
-            offset = os.path.getsize(self.paths.events)
-        except OSError:
-            offset = 0
-        rc.atomic_write(self.paths.launcher_state, json.dumps({
-            "events_offset": offset, "last_hourly": hour_key(),
-            "last_run_started": started, "last_reason": reason}))
+    def retry_wait(self):
+        """Seconds still to wait after a run that did not end ok (0 = go)."""
+        left = float(self.state().get("retry_after", 0) or 0) - time.time()
+        return left if left > 0 else 0
 
+    def _settle(self, outcome, offset, hour, started, reason):
+        """Write the trigger state after an attempt. Only ``ok`` marks the events
+        and the hour as swept; anything else leaves the trigger due and backs off."""
+        st = self.state()
+        st.update({"last_run_started": started, "last_reason": reason,
+                   "last_outcome": outcome})
+        if outcome == "ok":
+            st.update({"events_offset": offset, "last_hourly": hour,
+                       "fail_streak": 0, "retry_after": 0})
+        else:
+            streak = int(st.get("fail_streak", 0) or 0) + 1
+            wait = min(float(self.cfg.get("retry_first_s", 60)) * (2 ** (streak - 1)),
+                       float(self.cfg.get("retry_max_s", 900)))
+            st.update({"fail_streak": streak, "retry_after": int(time.time() + wait)})
+        rc.atomic_write(self.paths.launcher_state, json.dumps(st))
+
+    def run_once(self, reason):
+        """Supervise one steward run to completion / kill. Returns the run record
+        (``outcome`` failed-to-launch when no process could be started)."""
+        started = rc.now_iso()
+        # events that arrive during the run belong to the next one
+        offset, hour = self._events_size(), hour_key()
         argv = list(self.cfg["hermes_cmd"]) + ["-z", self.cfg["prompt"]]
-        env = dict(os.environ)
-        env["HERMES_HOME"] = os.path.abspath(os.path.expanduser(self.cfg["steward_home"]))
-        env["HERMES_KANBAN_HOME"] = self.paths.home          # contract v2 state root
-        env.update({k: str(v) for k, v in (self.cfg.get("launch_env") or {}).items()})
+        env = launch_env(self.paths, self.cfg)
         os.makedirs(self.paths.launcher_run_dir, exist_ok=True)
         log_path = os.path.join(self.paths.launcher_run_dir,
                                 time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ".log")
@@ -209,9 +364,18 @@ class Launcher:
             logfh.write("# launcher run start=%s reason=%s limit_s=%s\n" %
                         (started, reason, limit))
             logfh.flush()
-            proc = subprocess.Popen(argv, stdout=logfh, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=env,
-                                    start_new_session=True, cwd=env["HERMES_HOME"])
+            try:
+                proc = subprocess.Popen(argv, stdout=logfh, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, env=env,
+                                        start_new_session=True, cwd=env["HERMES_HOME"])
+            except OSError as exc:
+                record = {"started_at": started, "ended_at": rc.now_iso(), "reason": reason,
+                          "exit": None, "outcome": "failed-to-launch", "killed": False,
+                          "error": "%s: %s" % (argv[0], exc.strerror or exc),
+                          "run_limit_s": limit, "log": log_path}
+                rc.append_jsonl(self.paths.launcher_runs, record)
+                self._settle(record["outcome"], offset, hour, started, reason)
+                return record
             deadline = time.monotonic() + limit
             while True:
                 try:
@@ -245,6 +409,7 @@ class Launcher:
                   "exit": rc_code, "outcome": outcome, "killed": killed,
                   "run_limit_s": limit, "log": log_path}
         rc.append_jsonl(self.paths.launcher_runs, record)
+        self._settle(outcome, offset, hour, started, reason)
         return record
 
     def tick(self):
@@ -254,6 +419,11 @@ class Launcher:
         if reason is None:
             self.log("idle: no events waiting and the hour already swept")
             return 0
+        wait = self.retry_wait()
+        if wait:
+            self.log("due (%s) but waiting %d s before retrying: the last %d run(s) did "
+                     "not end ok" % (reason, wait, int(self.state().get("fail_streak", 0))))
+            return 0
         lock = Lock(self.paths.launcher_lock)
         if not lock.try_acquire():
             self.log("another run is active (lock held by pid %s): skipping" % lock.pid())
@@ -261,7 +431,8 @@ class Launcher:
         lock.write_pid()
         ran = False
         try:
-            problems = guard_load_problems(self.cfg["steward_home"])
+            problems = guard_load_problems(self.cfg["steward_home"], self.cfg,
+                                           launch_env(self.paths, self.cfg))
             mode_problem = mode_read_problem(self.paths)
             if mode_problem:
                 problems.append(mode_problem)
@@ -273,13 +444,17 @@ class Launcher:
                     self.log("refused to start a run: %s" % p)
                 return 2
             record = self.run_once(reason)
+            if record["outcome"] == "failed-to-launch":
+                self.log("failed to launch a run: %s (trigger kept, will retry)"
+                         % record["error"])
+                return 1
             ran = True
             self.log("run finished: %s (exit %s)" % (record["outcome"], record["exit"]))
             return 0
         finally:
             # heartbeat after every run (design 3.7: the steward writes one after
-            # every run; the launcher is its hands); a refusal is not a run. The
-            # lock goes with the run: killed or finished, it is released here.
+            # every run; the launcher is its hands); a refusal or a failed launch is
+            # not a run. The lock goes with the run: it is released here.
             if ran:
                 rc.write_heartbeat(self.paths.heartbeat_steward)
             lock.release()
@@ -290,7 +465,7 @@ def main(argv=None):
                                  description="one steward run at a time, stopped at 15 minutes")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("tick", help="run one timer minute: start a run if due")
-    stp = sub.add_parser("status", help="lock, last run and heartbeat state")
+    sub.add_parser("status", help="lock, last run and heartbeat state")
     args = ap.parse_args(argv)
 
     paths = rc.Paths()
@@ -299,7 +474,6 @@ def main(argv=None):
     if args.cmd == "status":
         lock = Lock(paths.launcher_lock)
         active = not lock.try_acquire()
-        hb = rc.read_json(paths.heartbeat_steward, None)
         raw_hb = ""
         try:
             with open(paths.heartbeat_steward) as fh:
@@ -308,9 +482,12 @@ def main(argv=None):
             pass
         age = int(time.time()) - int(raw_hb) if raw_hb.isdigit() else None
         runs = rc.read_jsonl(paths.launcher_runs, limit=3)
+        launcher = Launcher(paths, cfg)
         print(json.dumps({"lock_active": active, "steward_home": cfg["steward_home"],
                           "run_limit_s": cfg["run_limit_s"],
                           "heartbeat_steward_age_s": age,
+                          "due": launcher.trigger_reason(),
+                          "retry_wait_s": int(launcher.retry_wait()),
                           "last_runs": runs}, indent=2))
         return 0
 

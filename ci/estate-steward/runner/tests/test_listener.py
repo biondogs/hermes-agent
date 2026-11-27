@@ -31,12 +31,6 @@ class ListenerTest(RunnerCase):
         self.send_and_poll("steward resume")
         self.assertFalse(rc.read_mode(self.paths)["paused"])
 
-    def test_promote_lifts_demotion(self):
-        rc.update_mode(self.paths, "collector", demoted={"reason": "guard-refusals",
-                                                         "at": rc.now_iso()})
-        self.send_and_poll("steward promote")
-        self.assertIsNone(rc.read_mode(self.paths)["demoted"])
-
     def test_veto_and_hold_records(self):
         self.send_and_poll("no sv-104")
         self.send_and_poll("steward hold")

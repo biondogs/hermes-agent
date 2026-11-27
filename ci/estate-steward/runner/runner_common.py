@@ -12,9 +12,7 @@ written to any log, record, or exception message.
 import fcntl
 import json
 import os
-import re
 import shlex
-import subprocess
 import tempfile
 import time
 import urllib.error
@@ -43,14 +41,19 @@ class Paths:
         self.ledger = os.path.join(self.root, "ledger")
         self.out = os.path.join(self.root, "out")        # steward's writable dir; these parts
         self.notify = os.path.join(self.out, "notify")   # only use it as a queue to read
+        self.notify_sent = os.path.join(self.notify, "sent")
+        self.notify_rejected = os.path.join(self.notify, "rejected")
         self.events = os.path.join(self.control, "events.jsonl")
         self.mode = os.path.join(self.control, "mode.json")
-        self.mode_lock = os.path.join(self.control, ".mode.lock")
+        # ONE lock file for every writer of mode.json: the collector's path
+        # (collector control_checks.demotion: file_lock(paths.mode + ".lock")).
+        self.mode_lock = self.mode + ".lock"
         self.veto = os.path.join(self.control, "veto.jsonl")
         self.notes = os.path.join(self.control, "notes.jsonl")
         self.overturns = os.path.join(self.control, "overturns.jsonl")
         self.sender = os.path.join(self.control, "sender.jsonl")
         self.sender_state = os.path.join(self.control, "sender-state.json")
+        self.sender_lock = os.path.join(self.control, "sender.lock")
         self.heartbeat_steward = os.path.join(self.control, "heartbeat-steward")
         self.heartbeat_collector = os.path.join(self.control, "heartbeat-collector")
         self.launcher_lock = os.path.join(self.control, "launcher.lock")
@@ -67,6 +70,15 @@ class Paths:
 # ------------------------------------------------------------------ time
 def now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(text):
+    """Epoch seconds from the contract's UTC ISO-8601 text, or None."""
+    try:
+        return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except (ValueError, TypeError):
+        return None
 
 
 def eastern_now(utc_dt=None):
@@ -101,7 +113,8 @@ def _eastern_rule_offset(utc_dt):
 
 
 def is_quiet_hours(ny_dt=None):
-    """Design 3.3 quiet hours: 23:00 -> 07:00 Eastern."""
+    """Design 3.3 quiet hours: 23:00 -> 07:00 Eastern. Takes an EASTERN datetime
+    (eastern_now(...)); never pass a UTC one."""
     ny_dt = ny_dt or eastern_now()
     return ny_dt.hour >= 23 or ny_dt.hour < 7
 
@@ -162,55 +175,187 @@ def write_heartbeat(path):
 
 
 # ------------------------------------------------------------------ mode file
+class ModeError(Exception):
+    """A mode change that was refused; the message says why (shown to the operator)."""
+
+
 def validate_mode(raw):
-    """Strict contract check. Returns the parsed dict or raises ValueError."""
+    """Strict contract check (the same fields the guard insists on). Returns the
+    parsed dict or raises ValueError."""
     if not isinstance(raw, dict):
         raise ValueError("mode file is not a JSON object")
     if raw.get("mode") not in MODES:
         raise ValueError("mode field is not one of %s" % (MODES,))
     if not isinstance(raw.get("shadow"), bool) or not isinstance(raw.get("paused"), bool):
         raise ValueError("shadow and paused must be booleans")
+    if "demoted" not in raw:
+        raise ValueError("demoted field is missing")
     if not (raw.get("demoted") is None or isinstance(raw.get("demoted"), dict)):
         raise ValueError("demoted must be null or an object")
     return raw
 
 
+# Test fixture only. No program path falls back to this: a missing or not-strict
+# mode file is never replaced by a permissive one.
 DEFAULT_MODE = {"mode": "active", "shadow": False, "paused": False, "demoted": None,
                 "updated_by": "bootstrap", "updated_at": "1970-01-01T00:00:00Z"}
 
 
 def read_mode(paths):
-    """Read control/mode.json strictly; raise ValueError when unreadable or malformed
-    (launcher refuses to start a run in that case; the guard fails closed likewise)."""
+    """Read control/mode.json strictly; raise OSError/ValueError when unreadable or
+    malformed (the launcher refuses to start a run then; the guard fails closed too)."""
     with open(paths.mode) as fh:
         raw = json.load(fh)
     return validate_mode(raw)
 
 
-def update_mode(paths, updated_by, **changes):
-    """Locked read-modify-write of control/mode.json. Same file and fields as the
-    collector and the listener write, so any of the three may flip pause/mode."""
-    os.makedirs(paths.control, exist_ok=True)
-    with open(paths.mode_lock, "a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+class _ModeLock:
+    """Exclusive flock on the collector's lock file, held across read-modify-write."""
+
+    def __init__(self, paths):
+        self.path = paths.mode_lock
+        self.fd = -1
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)        # waits while the collector writes
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+
+
+def _failsafe_paused(paths, now):
+    """What pause writes when the mode file cannot be trusted: keep every field that
+    is valid, replace the rest with the most restrictive value. Never active, never
+    shadow false, never a cleared demotion."""
+    raw = read_json(paths.mode, None)
+    raw = dict(raw) if isinstance(raw, dict) else {}
+    if raw.get("mode") not in MODES:
+        raw["mode"] = "read-only"
+    if not isinstance(raw.get("shadow"), bool):
+        raw["shadow"] = True
+    if not isinstance(raw.get("demoted"), dict):
+        raw["demoted"] = {"reason": "mode-file-unreadable", "at": now,
+                          "prior_mode": "read-only",
+                          "detail": "pause found control/mode.json missing or not "
+                                    "strict and wrote the fail-safe"}
+    return raw
+
+
+def set_pause(paths, updated_by, sent_epoch=None):
+    """Pause always lands. On a missing or not-strict file it writes a fail-safe
+    paused state. ``paused_at`` is when the newest pause command was given (the
+    message's send time for the listener, now for steward-ctl): it is what a queued
+    resume is measured against. Returns (mode dict, failsafe_written)."""
+    with _ModeLock(paths):
+        now = now_iso()
         try:
-            try:
-                raw = read_mode(paths)
-            except (OSError, ValueError):
-                raw = dict(DEFAULT_MODE)
-            raw.update(changes)
-            validate_mode(raw)
-            raw["updated_by"] = updated_by
-            raw["updated_at"] = now_iso()
-            atomic_write(paths.mode, json.dumps(raw))
-            return raw
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            raw = dict(read_mode(paths))
+            failsafe = False
+        except (OSError, ValueError):
+            raw = _failsafe_paused(paths, now)
+            failsafe = True
+        given = now
+        if sent_epoch:
+            given = min(now, datetime.fromtimestamp(float(sent_epoch), timezone.utc)
+                        .strftime("%Y-%m-%dT%H:%M:%SZ"))
+        earlier = raw.get("paused_at") if raw.get("paused") is True else None
+        raw["paused_at"] = max(given, earlier) if parse_iso(earlier) is not None else given
+        raw["paused"] = True
+        validate_mode(raw)
+        raw["updated_by"] = updated_by
+        raw["updated_at"] = now
+        atomic_write(paths.mode, json.dumps(raw))
+        return raw, failsafe
+
+
+def _strict_or_refuse(paths, what):
+    try:
+        return dict(read_mode(paths))
+    except (OSError, ValueError) as exc:
+        reason = (exc.strerror or "unreadable") if isinstance(exc, OSError) else str(exc)
+        raise ModeError("%s not applied: control/mode.json is missing or malformed (%s); "
+                        "the steward stays stopped until that file is repaired"
+                        % (what, reason)) from None
+
+
+def _stale(sent_epoch, mark_iso):
+    """True when a command sent at sent_epoch is older than the state it would undo."""
+    if sent_epoch is None:
+        return False
+    mark = parse_iso(mark_iso)
+    return mark is not None and float(sent_epoch) < mark
+
+
+def clear_pause(paths, updated_by, sent_epoch=None):
+    """Resume. Refuses (ModeError) on an unreadable file, and refuses a command that
+    was sent before the pause it would lift (an old queued 'steward resume').
+    sent_epoch None = given right now (steward-ctl)."""
+    with _ModeLock(paths):
+        raw = _strict_or_refuse(paths, "resume")
+        mark = raw.get("paused_at") or raw.get("updated_at")
+        if raw["paused"] and _stale(sent_epoch, mark):
+            raise ModeError("resume not applied: that message was sent before the pause "
+                            "of %s. Send it again if you still want to resume." % mark)
+        raw["paused"] = False
+        raw.pop("paused_at", None)
+        raw["updated_by"] = updated_by
+        raw["updated_at"] = now_iso()
+        atomic_write(paths.mode, json.dumps(raw))
+        return raw
+
+
+def promote(paths, updated_by, sent_epoch=None):
+    """Lift a demotion the way the collector lifts its own: mode goes back to the
+    demotion record's prior_mode. The pause flag is left alone. Returns
+    (mode dict, True when a demotion was lifted)."""
+    with _ModeLock(paths):
+        raw = _strict_or_refuse(paths, "promote")
+        demoted = raw.get("demoted")
+        if not isinstance(demoted, dict):
+            return raw, False
+        if _stale(sent_epoch, demoted.get("at")):
+            raise ModeError("promote not applied: that message was sent before the "
+                            "demotion of %s. Send it again if you still want to promote."
+                            % demoted.get("at"))
+        if demoted.get("prior_mode") in MODES:
+            raw["mode"] = demoted["prior_mode"]
+        raw["demoted"] = None
+        raw["updated_by"] = updated_by
+        raw["updated_at"] = now_iso()
+        atomic_write(paths.mode, json.dumps(raw))
+        return raw, True
+
+
+def describe_mode(raw):
+    """One honest clause about what the mode file now says."""
+    bits = ["mode %s" % raw.get("mode")]
+    if raw.get("shadow"):
+        bits.append("shadow")
+    if raw.get("paused"):
+        bits.append("paused")
+    if isinstance(raw.get("demoted"), dict):
+        bits.append("demoted (%s)" % raw["demoted"].get("reason", "?"))
+    return ", ".join(bits)
 
 
 # ------------------------------------------------------------------ telegram
 class TgError(Exception):
-    pass
+    """A failed Bot API call. ``code`` is the HTTP status (or the API's error_code)
+    when the server answered, else None (no answer)."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+    @property
+    def rejected(self):
+        """True when the server refused THIS message (HTTP 400: too long, cannot be
+        parsed). Everything else (401/403/404 bot or chat trouble, 429, 5xx, no
+        answer) is trouble with sending as such and is retried."""
+        return self.code == 400
 
 
 def bot_token():
@@ -245,7 +390,7 @@ def bot_call(method, payload=None, timeout=10):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        raise TgError("telegram %s: HTTP %s" % (method, exc.code)) from None
+        raise TgError("telegram %s: HTTP %s" % (method, exc.code), code=exc.code) from None
     except Exception:
         raise TgError("telegram %s: transport error" % method) from None
     try:
@@ -253,7 +398,9 @@ def bot_call(method, payload=None, timeout=10):
     except ValueError:
         raise TgError("telegram %s: non-JSON response" % method) from None
     if not parsed.get("ok"):
-        raise TgError("telegram %s: rejected (%s)" % (method, parsed.get("description", "?")))
+        code = parsed.get("error_code")
+        raise TgError("telegram %s: rejected (%s)" % (method, parsed.get("description", "?")),
+                      code=code if isinstance(code, int) else None)
     return parsed.get("result")
 
 

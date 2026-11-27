@@ -28,9 +28,18 @@ if ! docker exec "$CONTAINER" cat "$REMOTE/.src-sha" 2>/dev/null | grep -qx "$SR
     docker cp "$SRC/runner.json" "$CONTAINER:$REMOTE/runner.json"
     docker exec "$CONTAINER" sh -c "chmod 755 $REMOTE/steward-ctl; echo '$SRC_SHA' > $REMOTE/.src-sha"
 fi
+# The twin has no `hermes` on PATH for the run account: the launcher is told the
+# command that exists there (the image's interpreter and the twin's checkout).
+HERMES_CMD=${HERMES_CMD:-/usr/bin/python3 -m hermes_cli.main}
+HERMES_SRC=${HERMES_SRC:-/opt/twin/hermes-agent}
+RUN_HOME=${RUN_HOME:-/home/hermes}
 case "$WHAT" in
   launcher) exec docker exec -u "$RUN_AS" \
+      -e HOME="$RUN_HOME" -e PYTHONPATH="$HERMES_SRC" -e PATH=/usr/local/bin:/usr/bin:/bin \
       -e HERMES_KANBAN_HOME="$KANBAN_HOME" -e STEWARD_HERMES_HOME="$STEWARD_HOME" \
+      -e STEWARD_HERMES_CMD="$HERMES_CMD" \
+      ${STEWARD_PROMPT:+-e STEWARD_PROMPT="$STEWARD_PROMPT"} \
+      ${STEWARD_RUN_LIMIT_S:+-e STEWARD_RUN_LIMIT_S="$STEWARD_RUN_LIMIT_S"} \
       "$CONTAINER" python3 "$REMOTE/launcher.py" tick ;;
   sender)   exec docker exec -u "$RUN_AS" \
       -e HERMES_KANBAN_HOME="$KANBAN_HOME" \

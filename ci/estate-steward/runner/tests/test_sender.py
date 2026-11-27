@@ -65,7 +65,7 @@ class SenderTest(RunnerCase):
         recs = self.sender_records()
         self.assertEqual(len(recs), 2)
         self.assertIn("accepted_at", recs[-1])
-        self.assertIn("sv-9", recs[-1]["notices"])
+        self.assertIn("sv-9", recs[-1]["ids"])
         # collector shape: newest attempt accepted -> no sender-failure window
         self.assertTrue(recs[-1].get("accepted_at") and not recs[-1].get("error"))
 

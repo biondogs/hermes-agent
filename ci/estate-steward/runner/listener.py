@@ -5,12 +5,17 @@ A small program with no AI in it (design 0, 3.5, 3.6; card t_d674f83d AC3):
 
   * accepts messages ONLY from STEWARD_OPERATOR_CHAT_ID; anything from another chat
     is ignored entirely (no read, no reply, no record);
+  * text shaped like a key or token is checked FIRST, on the whole message, whatever
+    command it is dressed as: it is dropped unsaved and answered with a reply that
+    it was not stored and the key should be changed;
   * understands ``no <id>``, ``steward hold``, ``steward pause``, ``steward resume``,
-    ``steward promote``, ``overturn <id>`` and writes control/mode.json and
+    ``steward promote``, ``overturn <id>`` (case, extra spaces, a leading slash and
+    trailing punctuation do not matter) and writes control/mode.json and
     control/veto.jsonl within seconds (poll interval 2 s by default);
-  * any other text is saved to control/notes.jsonl and acknowledged in one line,
-    EXCEPT text shaped like a key or token, which is dropped unsaved and answered
-    with a reply that it was not stored and the key should be changed.
+  * the reply says what took effect, never more: a ``no <id>`` that matches no veto
+    item sent to him says so; a resume or promote that was sent before the pause or
+    demotion it would undo is not applied and says so;
+  * any other text is saved to control/notes.jsonl and acknowledged in one line.
 
 Acks go through the sender module — the sender is the only path to the bot.
 The bot token comes from the environment only and is never logged.
@@ -18,7 +23,6 @@ Python 3 standard library only. No model call.
 """
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -26,19 +30,18 @@ import time
 import runner_common as rc
 from sender import Sender
 
-NO_RE = re.compile(r"^no\s+([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$", re.I)
-OVERTURN_RE = re.compile(r"^overturn\s+([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$", re.I)
-STEWARD_CMDS = {
-    "steward hold": "hold",
-    "steward pause": "pause",
-    "steward resume": "resume",
-    "steward promote": "promote",
-}
+ID_RE = r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})"
+NO_RE = re.compile(r"^no " + ID_RE + r"$", re.I)
+OVERTURN_RE = re.compile(r"^overturn " + ID_RE + r"$", re.I)
+COMMANDS_HELP = "steward hold | steward pause | steward resume | steward promote"
 
 # text shaped like a key or token -> dropped unsaved (design 3.5; AC5)
 TOKEN_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"),                       # OpenAI/Anthropic style
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),                   # GitHub
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),                 # GitHub fine-grained
+    re.compile(r"\bhf_[A-Za-z0-9]{20,}"),                          # Hugging Face
+    re.compile(r"(?<![0-9A-Za-z])\d{6,12}:[A-Za-z0-9_\-]{30,}"),   # Telegram bot token
     re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}"),                # Slack
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                           # AWS access key id
     re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"),                      # Google API key
@@ -48,13 +51,22 @@ TOKEN_PATTERNS = (
                r"passw(?:or)?d|passwd|private[ _-]?key|bot[ _-]?token)\b\s*[:=]\s*\S{8,}"),
     re.compile(r"(?i)-----BEGIN\s+[A-Z ]*PRIVATE KEY-----"),
     re.compile(r"(?i)-----BEGIN PGP MESSAGE-----"),
-    re.compile(r"\b[A-Za-z0-9+/]{40,}={0,2}\b"),                   # long opaque blob
+    re.compile(r"\b[A-Za-z0-9+/]{40,}={0,2}"),                     # long opaque blob
     re.compile(r"\b[A-Fa-f0-9]{32,}\b"),                           # long hex blob
 )
+NOT_STORED = ("not stored: that looked like a key or token. It was not saved "
+              "anywhere; please change that key.")
 
 
 def looks_like_secret(text):
     return any(p.search(text) for p in TOKEN_PATTERNS)
+
+
+def normalize(text):
+    """The message as a command would be read: one space between words, no leading
+    slash, no trailing punctuation. Case is kept (ids are matched without it)."""
+    words = " ".join(text.split())
+    return words.lstrip("/").rstrip(" .!?,;:").strip()
 
 
 class Listener:
@@ -79,41 +91,94 @@ class Listener:
         except rc.TgError as exc:
             print("listener: ack failed: %s" % exc, file=sys.stderr)
 
+    # -- veto items ----------------------------------------------------------
+    def _veto_items(self):
+        """({lower id: id as sent}, {id: released_at}) from the sender's accepted
+        records and the collector's release records."""
+        sent = {}
+        for rec in rc.read_jsonl(self.paths.sender):
+            if rec.get("accepted_at") and not rec.get("error"):
+                for nid in rec.get("ids") if isinstance(rec.get("ids"), list) else []:
+                    sent[str(nid).lower()] = str(nid)
+        released = {}
+        for rec in rc.read_jsonl(self.paths.veto):
+            if str(rec.get("action", "")).lower() == "released" and rec.get("id"):
+                released[str(rec["id"])] = rec.get("at", "?")
+        return sent, released
+
+    def _veto(self, typed):
+        sent, released = self._veto_items()
+        item = sent.get(typed.lower())
+        rec = {"id": item or typed, "action": "veto", "at": rc.now_iso()}
+        if item is None:
+            rec["matched"] = False
+            rc.append_jsonl(self.paths.veto, rec)
+            waiting = [i for i in sent.values() if i not in released][-5:]
+            return ("recorded, but '%s' matches no veto item sent to you: nothing was "
+                    "stopped. Check the id%s." % (
+                        typed, (" (sent and not yet released: %s)" % ", ".join(waiting))
+                        if waiting else ""))
+        if item in released:
+            rec["late"] = True
+            rc.append_jsonl(self.paths.veto, rec)
+            return ("too late for %s: it was released at %s, after its 20 minutes. "
+                    "This 'no' is recorded but stopped nothing." % (item, released[item]))
+        rc.append_jsonl(self.paths.veto, rec)
+        return "vetoed %s: it will not be released" % item
+
     # -- handling ----------------------------------------------------------
-    def handle(self, text):
-        """Apply one operator message; returns the ack line."""
-        stripped = text.strip()
-        cmd = STEWARD_CMDS.get(stripped.lower())
-        if cmd == "pause":
-            rc.update_mode(self.paths, "operator-listener", paused=True)
-            return "paused: the steward is read-only until 'steward resume'"
-        if cmd == "resume":
-            rc.update_mode(self.paths, "operator-listener", paused=False)
-            return "resumed: the steward is active again"
-        if cmd == "promote":
-            rc.update_mode(self.paths, "operator-listener", demoted=None, paused=False)
-            return "promoted: demotion lifted, steward restored"
-        if cmd == "hold":
+    def handle(self, text, sent_epoch=None):
+        """Apply one operator message; returns the ack line. sent_epoch is when he
+        sent it (Telegram's ``date``); None = just now."""
+        if looks_like_secret(text):
+            # FIRST, on the whole text, before any command is read: dropped unsaved,
+            # never written to notes, veto, overturns or any log
+            return NOT_STORED
+        if sent_epoch is None:
+            sent_epoch = time.time()
+        norm = normalize(text)
+        low = norm.lower()
+        who = "operator-listener"
+        if low == "steward pause" or low.startswith("steward pause "):
+            # anything that starts as a pause is a pause: the safe reading
+            raw, failsafe = rc.set_pause(self.paths, who, sent_epoch)
+            return "paused: the steward is read-only until 'steward resume'%s" % (
+                " (control/mode.json was missing or malformed: wrote the fail-safe, %s)"
+                % rc.describe_mode(raw) if failsafe else "")
+        if low == "steward resume":
+            try:
+                raw = rc.clear_pause(self.paths, who, sent_epoch)
+            except rc.ModeError as exc:
+                return str(exc)
+            return "resumed: the pause is lifted; now %s" % rc.describe_mode(raw)
+        if low == "steward promote":
+            try:
+                raw, lifted = rc.promote(self.paths, who, sent_epoch)
+            except rc.ModeError as exc:
+                return str(exc)
+            if not lifted:
+                return "nothing to promote: the steward is not demoted (%s)" % rc.describe_mode(raw)
+            return "promoted: the demotion is lifted; now %s%s" % (
+                rc.describe_mode(raw),
+                " ('steward resume' lifts the pause)" if raw.get("paused") else "")
+        if low == "steward hold":
             rc.append_jsonl(self.paths.veto, {"id": "hold", "action": "hold",
                                               "at": rc.now_iso()})
-            return "held: every pending veto item is stopped"
-        m = NO_RE.match(stripped)
+            return "hold recorded: no veto item pending now will be released"
+        m = NO_RE.match(norm)
         if m:
-            rc.append_jsonl(self.paths.veto, {"id": m.group(1), "action": "veto",
-                                              "at": rc.now_iso()})
-            return "vetoed %s: it will not be carried out" % m.group(1)
-        m = OVERTURN_RE.match(stripped)
+            return self._veto(m.group(1))
+        m = OVERTURN_RE.match(norm)
         if m:
             rc.append_jsonl(self.paths.overturns, {"action": "overturn",
                                                    "target": m.group(1),
                                                    "at": rc.now_iso()})
-            return "overturned %s: the reversal is being applied" % m.group(1)
-        if looks_like_secret(stripped):
-            # dropped unsaved — never written to notes, veto or any log
-            return ("not stored: that looked like a key or token. It was not saved "
-                    "anywhere; please change that key.")
-        rc.append_jsonl(self.paths.notes, {"text": stripped, "from": "operator",
+            return "overturn recorded for %s" % m.group(1)
+        rc.append_jsonl(self.paths.notes, {"text": text.strip(), "from": "operator",
                                            "at": rc.now_iso()})
+        if low == "steward" or low.startswith("steward "):
+            return ("noted only: that is not a steward command, nothing was changed "
+                    "(commands: %s)" % COMMANDS_HELP)
         return "noted: the next steward run will see it"
 
     def poll_once(self):
@@ -130,7 +195,11 @@ class Listener:
             if chat is None or int(chat) != self.operator or not text:
                 # another chat, or no text: ignored entirely — no read, no reply
                 continue
-            ack = self.handle(text)
+            date = msg.get("date")
+            # no usable send time = treated as older than anything (resume and
+            # promote are then not applied; pause, veto and notes always are)
+            sent_epoch = float(date) if isinstance(date, (int, float)) and date > 0 else 0.0
+            ack = self.handle(text, sent_epoch)
             self._ack(ack)
             handled += 1
         if max_seen > self._offset():

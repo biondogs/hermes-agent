@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,6 +29,9 @@ class FakeTG:
         self.updates = []
         self.uid = 0
         self.failing = False
+        self.status = None          # force this HTTP status on every sendMessage
+        self.poison = []            # substrings the server answers 400 for
+        self.refused = []
         self.lock = threading.Lock()
         outer = self
 
@@ -52,6 +56,18 @@ class FakeTG:
                         if outer.failing:
                             self._send(500, {"ok": False, "description": "down"})
                             return
+                        text = str(body.get("text") or "")
+                        if outer.status is not None:
+                            self._send(outer.status, {"ok": False, "error_code": outer.status,
+                                                      "description": "forced"})
+                            return
+                        # the Bot API's own rule: over 4096 UTF-16 units is HTTP 400
+                        if len(text.encode("utf-16-le")) // 2 > 4096 or \
+                                any(p in text for p in outer.poison):
+                            outer.refused.append(text)
+                            self._send(400, {"ok": False, "error_code": 400,
+                                             "description": "Bad Request: message is too long"})
+                            return
                         outer.uid += 1
                         msg = {"message_id": outer.uid,
                                "chat_id": body.get("chat_id"),
@@ -74,12 +90,14 @@ class FakeTG:
         self.thread.start()
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
 
-    def inject(self, text, chat_id=OPERATOR):
+    def inject(self, text, chat_id=OPERATOR, date=None):
+        """date: Telegram's send time (epoch seconds); default now, as the Bot API."""
         with self.lock:
             self.uid += 1
             self.updates.append({"update_id": self.uid, "message": {
                 "message_id": self.uid, "text": text,
-                "from": {"id": chat_id}, "chat": {"id": chat_id}, "date": 0}})
+                "from": {"id": chat_id}, "chat": {"id": chat_id},
+                "date": int(time.time()) if date is None else date}})
             return self.uid
 
     def texts(self):
@@ -136,6 +154,46 @@ class RunnerCase(unittest.TestCase):
                 with open(path, errors="replace") as fh:
                     blob.append(fh.read())
         return "\n".join(blob)
+
+
+GUARD_INIT = (
+    "def on_pre_tool_call(tool_name='', args=None, **kw):\n    return None\n\n\n"
+    "def register(ctx):\n"
+    "    ctx.register_tool(name='steward_stub', toolset='steward', schema={}, handler=None)\n"
+    "    ctx.register_hook('pre_tool_call', on_pre_tool_call)\n")
+
+
+def make_steward_home(home, config=None, init=GUARD_INIT):
+    """A steward home whose guard plugin really loads (a minimal plugin with the
+    same registration calls as the real one)."""
+    plugin = os.path.join(home, "plugins", "steward-tools")
+    os.makedirs(plugin, exist_ok=True)
+    with open(os.path.join(plugin, "plugin.yaml"), "w") as fh:
+        fh.write("name: steward-tools\nprovides_hooks:\n  - pre_tool_call\n")
+    with open(os.path.join(plugin, "steward_tools_guard.py"), "w") as fh:
+        fh.write("# stub guard module\n")
+    with open(os.path.join(plugin, "__init__.py"), "w") as fh:
+        fh.write(init)
+    with open(os.path.join(home, "config.yaml"), "w") as fh:
+        fh.write(config if config is not None else
+                 "model:\n  default: glm53\nplugins:\n  enabled:\n  - steward-tools\n")
+    return plugin
+
+
+def collector_accepted_at(sender_path, sv):
+    """The collector's veto-clock reader, key for key (collector board_checks.
+    accepted_at at 3f881adef7): the id is looked for in ``id`` and in the lists
+    ``items``, ``veto_ids``, ``ids``. Returns the accepted_at text or None."""
+    best = None
+    for rec in rc.read_jsonl(sender_path):
+        ids = [rec.get("id")]
+        for k in ("items", "veto_ids", "ids"):
+            if isinstance(rec.get(k), list):
+                ids.extend(rec[k])
+        if sv in ids and rec.get("accepted_at") and not rec.get("error"):
+            if best is None or rec["accepted_at"] < best:
+                best = rec["accepted_at"]
+    return best
 
 
 def utc(iso):

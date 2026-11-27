@@ -18,8 +18,12 @@ fixed by the orchestrator ruling on t_b0a81554 / spike t_9b395c29):
     be stopped, no new run starts until they are gone. The next run starts a fresh
     daemon;
   * refuses to start (no process, no session, no model request) when the guard
-    plugin is not enabled, is disabled, or does not load in the steward home, or
-    when control/mode.json is unreadable/malformed;
+    plugin is not enabled, is disabled, or does not load in the steward home; when
+    Hermes itself, asked in a child process with the run's own environment, does
+    not report the plugin loaded with its guard hook; when a gateway daemon of the
+    steward home is up that this launcher cannot vouch for (one it did not start
+    itself after a passed check, or one started under other plugin files or
+    settings); or when control/mode.json is unreadable/malformed;
   * writes control/heartbeat-steward (epoch seconds as text) after every run, and
     appends a run record to control/launcher-runs.jsonl;
   * a headless run that exits 3 (approval prompt reached; "Input required; detached
@@ -32,15 +36,18 @@ fixed by the orchestrator ruling on t_b0a81554 / spike t_9b395c29):
 
 Config: runner.json next to this file (env STEWARD_LAUNCHER_CONFIG to override);
 env wins over the file: STEWARD_HERMES_CMD, STEWARD_RUN_LIMIT_S, STEWARD_PROMPT,
-STEWARD_HERMES_HOME (the steward home the run launches with).
+STEWARD_HERMES_HOME (the steward home the run launches with),
+STEWARD_PREFLIGHT_PYTHON (the interpreter Hermes runs under, for the guard check).
 The bot token is not needed here and is never read. Python 3 stdlib only.
 """
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -62,7 +69,7 @@ DEFAULTS = {
     "stop_settle_s": 30,         # how long to keep trying to stop the home's gateways
     "launch_env": {},            # extra env for the child (never secret material)
     "preflight_python": "",      # interpreter for the guard load check ("" = automatic)
-    "preflight_timeout_s": 30,
+    "preflight_timeout_s": 60,
     "retry_first_s": 45,         # wait after a run that did not end ok ...
     "retry_max_s": 900,          # ... doubling up to this
 }
@@ -86,6 +93,8 @@ def load_config():
         cfg["retry_first_s"] = float(os.environ["STEWARD_RETRY_FIRST_S"])
     if os.environ.get("STEWARD_KILL_GRACE_S", "").strip():
         cfg["kill_grace_s"] = float(os.environ["STEWARD_KILL_GRACE_S"])
+    if os.environ.get("STEWARD_PREFLIGHT_PYTHON", "").strip():
+        cfg["preflight_python"] = os.environ["STEWARD_PREFLIGHT_PYTHON"].strip()
     return cfg
 
 
@@ -183,16 +192,159 @@ def preflight_python(cfg):
     return sys.executable or "python3"
 
 
+# Runs in a child interpreter under the run's own environment (HERMES_HOME = the
+# steward home, same working directory): Hermes's own plugin discovery, and what it
+# says about the guard plugin. Whatever makes Hermes skip the plugin (a manifest it
+# cannot read, a setting, safe mode, anything else) shows here as it would in the
+# run, because it is the same code deciding.
+ASK_HERMES = r'''
+import json, sys
+name = sys.argv[1]
+from hermes_cli import plugins as P
+P.discover_plugins()
+m = P.get_plugin_manager()
+out = {"found": False}
+for row in m.list_plugins():
+    if row.get("name") == name:
+        out = {"found": True, "enabled": row.get("enabled"), "error": row.get("error"),
+               "hooks": row.get("hooks"), "hook_names": None, "deferred": None}
+        try:
+            for p in m._plugins.values():
+                if p.manifest.name == name:
+                    out["hook_names"] = [str(h) for h in p.hooks_registered]
+                    out["deferred"] = bool(getattr(p, "deferred", False))
+        except Exception:
+            pass
+        break
+print("HERMES-PLUGINS " + json.dumps(out))
+'''
+
+
+def hermes_python(cfg, env=None):
+    """The interpreter the run's Hermes uses, or None when it cannot be told:
+    ``preflight_python`` when set; the command itself when it is a Python; else the
+    interpreter named on the first line of the ``hermes`` script."""
+    if cfg.get("preflight_python"):
+        return cfg["preflight_python"]
+    first = (cfg.get("hermes_cmd") or [""])[0]
+    if not first:
+        return None
+    if os.path.basename(first).startswith("python"):
+        return first
+    path = shutil.which(first, path=(env or os.environ).get("PATH"))
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.readline(512)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    words = head[2:].decode("utf-8", "replace").split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    if words and os.path.basename(words[0]).startswith("python"):
+        return words[0]
+    return None
+
+
+def hermes_guard_problems(steward_home, cfg, env):
+    """Reasons Hermes itself would not have the guard hook loaded in a process
+    started with this environment (empty list = Hermes reports it loaded)."""
+    python = hermes_python(cfg, env)
+    if not python:
+        return ["cannot ask Hermes whether it loads the guard plugin: no Python "
+                "interpreter is known for the command %r (set preflight_python in "
+                "runner.json)" % ((cfg.get("hermes_cmd") or [""])[0],)]
+    home = os.path.abspath(os.path.expanduser(steward_home))
+    child_env = dict(env)
+    child_env["HERMES_HOME"] = home
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run([python, "-c", ASK_HERMES, GUARD_PLUGIN],
+                              capture_output=True, text=True, env=child_env,
+                              stdin=subprocess.DEVNULL, cwd=home,
+                              timeout=float(cfg.get("preflight_timeout_s", 60)))
+    except subprocess.TimeoutExpired:
+        return ["cannot ask Hermes whether it loads the guard plugin: the check timed out"]
+    except OSError as exc:
+        return ["cannot ask Hermes whether it loads the guard plugin: %s: %s"
+                % (python, exc.strerror or exc)]
+    report = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("HERMES-PLUGINS "):
+            try:
+                report = json.loads(line[len("HERMES-PLUGINS "):])
+            except ValueError:
+                report = None
+    if proc.returncode != 0 or not isinstance(report, dict):
+        tail = (proc.stderr.strip().splitlines() or ["no output"])[-1][:200]
+        return ["cannot ask Hermes whether it loads the guard plugin: %s" % tail]
+    if not report.get("found"):
+        return ["Hermes does not load the guard plugin: %s is not among the plugins "
+                "Hermes finds in the steward home (it skips a plugin whose plugin.yaml "
+                "it cannot read)" % GUARD_PLUGIN]
+    if report.get("error"):
+        return ["Hermes does not load the guard plugin: %s" % str(report["error"])[:200]]
+    if report.get("enabled") is not True or report.get("deferred"):
+        return ["Hermes does not load the guard plugin: it reports %s as not enabled"
+                % GUARD_PLUGIN]
+    names = report.get("hook_names")
+    if isinstance(names, list):
+        hooked = GUARD_HOOK in names
+    else:                                # this Hermes does not tell the hook names
+        hooked = isinstance(report.get("hooks"), int) and report["hooks"] >= 1
+    if not hooked:
+        return ["Hermes loads the guard plugin but it registers no %s hook there"
+                % GUARD_HOOK]
+    return []
+
+
+def guard_fingerprint(steward_home):
+    """Digest of what decides whether, and which, guard a new Hermes process of
+    this home loads: every file of the plugin and the plugins lists of the home's
+    config.yaml. A daemon is vouched for under the fingerprint it was started with."""
+    home = os.path.abspath(os.path.expanduser(steward_home))
+    plugin_dir = os.path.join(home, "plugins", GUARD_PLUGIN)
+    digest = hashlib.sha256()
+    for root, dirs, files in os.walk(plugin_dir):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(files):
+            if name.endswith(".pyc"):
+                continue
+            path = os.path.join(root, name)
+            digest.update(os.path.relpath(path, plugin_dir).encode() + b"\0")
+            try:
+                with open(path, "rb") as fh:
+                    digest.update(fh.read())
+            except OSError:
+                digest.update(b"<unreadable>")
+            digest.update(b"\0")
+    try:
+        with open(os.path.join(home, "config.yaml")) as fh:
+            enabled, disabled, certain = plugin_lists(fh.read())
+        digest.update(json.dumps([sorted(enabled), sorted(disabled), certain]).encode())
+    except OSError:
+        digest.update(b"<no config>")
+    return digest.hexdigest()[:32]
+
+
 def guard_load_problems(steward_home, cfg=None, env=None):
     """Reasons the guard plugin is considered not loaded (empty list = fine).
 
-    Three checks, all before anything is launched (design 7 M0 item 2 fallback: 'the
+    Four checks, all before anything is launched (design 7 M0 item 2 fallback: 'the
     launcher refuses to start a run if the guard is not loaded'):
       1. the plugin's files are in the steward home;
       2. the home's config.yaml enables it and does not disable it
          (``plugins.disabled`` wins over ``plugins.enabled`` in Hermes);
       3. the plugin actually loads and registers its ``pre_tool_call`` guard hook,
-         tried in a child interpreter.
+         tried in a child interpreter;
+      4. Hermes itself, asked in a child process under the run's environment,
+         reports the plugin loaded, enabled, without error and with that hook
+         (review round 2, item A: only this agrees with Hermes for every reason
+         Hermes skips a plugin).
+    The daemon that is already up is a separate check (Launcher.daemon_problems).
     """
     cfg = cfg or DEFAULTS
     problems = []
@@ -241,7 +393,7 @@ def guard_load_problems(steward_home, cfg=None, env=None):
         return ["guard plugin does not load: %s" % tail]
     if GUARD_HOOK not in (report.get("hooks") or []):
         return ["guard plugin loads but registers no %s hook" % GUARD_HOOK]
-    return []
+    return hermes_guard_problems(steward_home, cfg, child_env)
 
 
 def mode_read_problem(paths):
@@ -264,30 +416,41 @@ def mode_read_problem(paths):
 # With them go the processes they started (same HERMES_HOME, found through the
 # parent chain). Nothing else is ever signalled: not the estate's main gateway, not
 # another home's daemon, not a non-gateway process that happens to share the home.
-# Only processes of the launcher's own account can be seen and stopped.
+# Only processes of the launcher's own account can be inspected and stopped. A
+# gateway process whose environment cannot be read (another account's) may or may
+# not belong to the steward home: it is never signalled and never counted as gone;
+# it is reported as ``unreadable``.
+def _environ_home(pid):
+    """(HERMES_HOME or None, True when the environment could be read)."""
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as fh:
+            for item in fh.read().split(b"\0"):
+                if item.startswith(b"HERMES_HOME="):
+                    return os.fsdecode(item[len(b"HERMES_HOME="):]), True
+        return None, True
+    except PermissionError:
+        return None, False                # another account's process
+    except OSError:
+        return None, True                 # gone while we looked
+
+
 def _read_proc(pid):
-    """(ppid, start, state, argv, HERMES_HOME or None) of a process, or None."""
+    """(ppid, start, state, argv, HERMES_HOME or None, environment readable) of a
+    process, or None."""
     try:
         with open("/proc/%d/stat" % pid) as fh:
             rest = fh.read().rsplit(")", 1)[1].split()
         state, ppid, start = rest[0], int(rest[1]), rest[19]
     except (OSError, IndexError, ValueError):
         return None
-    argv, home = [], None
+    argv = []
     try:
         with open("/proc/%d/cmdline" % pid, "rb") as fh:
             argv = [os.fsdecode(a) for a in fh.read().split(b"\0") if a]
     except OSError:
         pass
-    try:
-        with open("/proc/%d/environ" % pid, "rb") as fh:
-            for item in fh.read().split(b"\0"):
-                if item.startswith(b"HERMES_HOME="):
-                    home = os.fsdecode(item[len(b"HERMES_HOME="):])
-                    break
-    except OSError:
-        pass                              # another account's process: never ours
-    return ppid, start, state, argv, home
+    home, readable = _environ_home(pid)
+    return ppid, start, state, argv, home, readable
 
 
 def _is_gateway_argv(argv):
@@ -300,9 +463,8 @@ def _alive(key):
     return bool(info) and info[1] == key[1] and info[2] != "Z"
 
 
-def home_gateway_tree(steward_home):
-    """(gateways, their descendants) as lists of (pid, start time), for the steward
-    home given as a real path. The launcher and its own ancestors are left out."""
+def _proc_table():
+    """({pid: _read_proc info} of live processes, the launcher's own ancestry)."""
     table = {}
     for name in os.listdir("/proc"):
         if name.isdigit():
@@ -313,6 +475,21 @@ def home_gateway_tree(steward_home):
     while pid and pid not in skip:
         skip.add(pid)
         pid = table[pid][0] if pid in table else 0
+    return table, skip
+
+
+def unreadable_gateways(scan=None):
+    """Pids of Hermes gateway processes whose environment this account may not
+    read: it cannot be told whether they belong to the steward home."""
+    table, skip = scan or _proc_table()
+    return sorted(p for p, info in table.items()
+                  if p not in skip and not info[5] and _is_gateway_argv(info[3]))
+
+
+def home_gateway_tree(steward_home, scan=None):
+    """(gateways, their descendants) as lists of (pid, start time), for the steward
+    home given as a real path. The launcher and its own ancestors are left out."""
+    table, skip = scan or _proc_table()
 
     def ours(p):
         home = table[p][4]
@@ -350,15 +527,22 @@ def _wait_gone(keys, seconds):
         time.sleep(0.1)
 
 
+def real_home(steward_home):
+    raw = os.path.expanduser(str(steward_home or ""))
+    home = os.path.realpath(os.path.abspath(raw)) if raw else ""
+    return "" if home == os.sep else home
+
+
 def stop_home_gateways(steward_home, grace=5.0, settle_s=30.0):
     """Stop every gateway process of the steward's own Hermes home, and what they
     started: TERM, then KILL after `grace`. Returns {"stopped": [pids],
-    "left": [pids]}; ``left`` is what is still alive when it gives up (after
-    about `settle_s` plus the grace periods)."""
-    raw = os.path.expanduser(str(steward_home or ""))
-    home = os.path.realpath(os.path.abspath(raw)) if raw else ""
-    if not home or home == os.sep:
-        return {"stopped": [], "left": []}       # no steward home: nothing is ours
+    "left": [pids], "unreadable": [pids]}; ``left`` is what is still alive when it
+    gives up (after about `settle_s` plus the grace periods); ``unreadable`` are
+    gateway processes of other accounts that could not be inspected, so "none
+    left" is only known for this account's processes when that list is empty."""
+    home = real_home(steward_home)
+    if not home:                                  # no steward home: nothing is ours
+        return {"stopped": [], "left": [], "unreadable": []}
     seen, end = {}, time.monotonic() + settle_s
     while True:
         gateways, kids = home_gateway_tree(home)
@@ -382,7 +566,22 @@ def stop_home_gateways(steward_home, grace=5.0, settle_s=30.0):
         _signal(rest, signal.SIGKILL)
         _wait_gone(rest, grace)
     left = sorted(k[0] for k in seen if _alive(k))
-    return {"stopped": sorted(k[0] for k in seen if k[0] not in left), "left": left}
+    return {"stopped": sorted(k[0] for k in seen if k[0] not in left), "left": left,
+            "unreadable": unreadable_gateways()}
+
+
+def _signal_client(proc, sig):
+    """Signal the client's whole process group; when the group cannot be
+    signalled, the client itself. Never raises."""
+    try:
+        os.killpg(os.getpgid(proc.pid), sig)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.send_signal(sig)
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ lock / state
@@ -471,13 +670,62 @@ class Launcher:
         left = float(self.state().get("retry_after", 0) or 0) - time.time()
         return left if left > 0 else 0
 
-    def _settle(self, outcome, offset, hour, started, reason, stop_pending=False):
+    # -- the daemon that will execute the turn --------------------------------
+    # A run attaches to the steward home's gateway daemon when one is up, and the
+    # daemon keeps the plugins it loaded when it started. The checks above speak for
+    # a process started now; for a daemon that is already up the launcher can only
+    # vouch when it saw it start: during one of its own runs, right after those
+    # checks passed, under the same plugin files and plugins settings. Any other
+    # daemon of the home means no run (it exits by itself after its idle time).
+    def vouched(self):
+        out = {}
+        for v in self.state().get("vouched") or []:
+            if isinstance(v, dict) and "pid" in v and "start" in v:
+                out[(v["pid"], str(v["start"]))] = v.get("fp")
+        return out
+
+    def daemon_problems(self, fingerprint):
+        home = real_home(launch_env(self.paths, self.cfg)["HERMES_HOME"])
+        if not home:
+            return ["no steward home is configured"]
+        vouched, problems = self.vouched(), []
+        for key in home_gateway_tree(home)[0]:
+            if key not in vouched:
+                problems.append(
+                    "a gateway daemon of the steward home is running that this launcher "
+                    "did not start (pid %d): it cannot vouch that this daemon has the "
+                    "guard loaded. No run until it has exited (it exits by itself after "
+                    "its idle time)" % key[0])
+            elif vouched[key] != fingerprint:
+                problems.append(
+                    "the guard plugin's files or the plugins settings changed since the "
+                    "steward home's gateway daemon (pid %d) was started: it still runs "
+                    "what it loaded then. No run until it has exited (it exits by itself "
+                    "after its idle time)" % key[0])
+        return problems
+
+    def _vouch_after_run(self, fingerprint, killed):
+        """The vouched list after a run: daemons already vouched that are still up,
+        plus those that appeared during this run (started after its checks passed).
+        A run stopped at its limit leaves none."""
+        if killed or not fingerprint:
+            return []
+        home = real_home(launch_env(self.paths, self.cfg)["HERMES_HOME"])
+        vouched = self.vouched()
+        return [{"pid": key[0], "start": key[1], "fp": vouched.get(key, fingerprint)}
+                for key in (home_gateway_tree(home)[0] if home else [])]
+
+    def _settle(self, outcome, offset, hour, started, reason, stop_pending=False,
+                vouched=None):
         """Write the trigger state after an attempt. Only ``ok`` marks the events
         and the hour as swept; anything else leaves the trigger due and backs off.
-        ``stop_pending``: a run killed at its limit left gateway processes alive."""
+        ``stop_pending``: a run killed at its limit left gateway processes alive.
+        ``vouched``: the new vouched-daemon list (None = leave it as it is)."""
         st = self.state()
         st.update({"last_run_started": started, "last_reason": reason,
                    "last_outcome": outcome, "stop_pending": bool(stop_pending)})
+        if vouched is not None:
+            st["vouched"] = vouched
         if outcome == "ok":
             st.update({"events_offset": offset, "last_hourly": hour,
                        "fail_streak": 0, "retry_after": 0})
@@ -488,9 +736,11 @@ class Launcher:
             st.update({"fail_streak": streak, "retry_after": int(time.time() + wait)})
         rc.atomic_write(self.paths.launcher_state, json.dumps(st))
 
-    def run_once(self, reason):
+    def run_once(self, reason, fingerprint=None):
         """Supervise one steward run to completion / kill. Returns the run record
-        (``outcome`` failed-to-launch when no process could be started)."""
+        (``outcome`` failed-to-launch when no process could be started).
+        ``fingerprint``: the guard fingerprint the checks before this run passed
+        under; a daemon this run starts is vouched for under it."""
         started = rc.now_iso()
         # events that arrive during the run belong to the next one
         offset, hour = self._events_size(), hour_key()
@@ -527,17 +777,12 @@ class Launcher:
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= deadline:
                         killed = True
-                        try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                        except ProcessLookupError:
-                            pass
+                        _signal_client(proc, signal.SIGTERM)
                         try:
                             rc_code = proc.wait(timeout=grace)
                         except subprocess.TimeoutExpired:
-                            try:
-                                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                            except ProcessLookupError:
-                                pass
+                            _signal_client(proc, signal.SIGKILL)
+                            proc.kill()
                             rc_code = proc.wait()
                         # The client only watched the turn; the turn itself runs in
                         # the home's own gateway daemon. With the client gone nothing
@@ -560,9 +805,14 @@ class Launcher:
             # the home's gateway processes stopped with the run, and any still alive
             record["daemon_stopped"] = stop["stopped"]
             record["daemon_left"] = stop["left"]
+            if stop.get("unreadable"):
+                # gateway processes of other accounts: not inspected, not stopped.
+                # "daemon_left: []" speaks for this account's processes only.
+                record["daemon_unreadable"] = stop["unreadable"]
         rc.append_jsonl(self.paths.launcher_runs, record)
         self._settle(outcome, offset, hour, started, reason,
-                     stop_pending=bool(stop and stop["left"]))
+                     stop_pending=bool(stop and stop["left"]),
+                     vouched=self._vouch_after_run(fingerprint, killed))
         return record
 
     def tick(self):
@@ -602,8 +852,14 @@ class Launcher:
                 st = self.state()
                 st["stop_pending"] = False
                 rc.atomic_write(self.paths.launcher_state, json.dumps(st))
+            fingerprint = guard_fingerprint(self.cfg["steward_home"])
             problems = guard_load_problems(self.cfg["steward_home"], self.cfg,
                                            launch_env(self.paths, self.cfg))
+            if not problems:
+                if guard_fingerprint(self.cfg["steward_home"]) != fingerprint:
+                    problems.append("the guard plugin's files or the plugins settings "
+                                    "changed while they were being checked")
+                problems.extend(self.daemon_problems(fingerprint))
             mode_problem = mode_read_problem(self.paths)
             if mode_problem:
                 problems.append(mode_problem)
@@ -614,7 +870,7 @@ class Launcher:
                 for p in problems:
                     self.log("refused to start a run: %s" % p)
                 return 2
-            record = self.run_once(reason)
+            record = self.run_once(reason, fingerprint)
             if record["outcome"] == "failed-to-launch":
                 self.log("failed to launch a run: %s (trigger kept, will retry)"
                          % record["error"])
@@ -625,6 +881,12 @@ class Launcher:
                 self.log("the run was killed at its limit but gateway processes of the "
                          "steward home are still alive (pids %s): no new run until they "
                          "are gone" % ", ".join(str(p) for p in record["daemon_left"]))
+                return 1
+            if record.get("daemon_unreadable"):
+                self.log("the run was killed at its limit; gateway processes of other "
+                         "accounts could not be inspected (pids %s), so it is not known "
+                         "whether one of them belongs to the steward home"
+                         % ", ".join(str(p) for p in record["daemon_unreadable"]))
                 return 1
             return 0
         finally:
@@ -665,6 +927,7 @@ def main(argv=None):
                           "due": launcher.trigger_reason(),
                           "retry_wait_s": int(launcher.retry_wait()),
                           "stop_pending": bool(launcher.state().get("stop_pending")),
+                          "vouched_daemons": launcher.state().get("vouched") or [],
                           "last_runs": runs}, indent=2))
         return 0
 

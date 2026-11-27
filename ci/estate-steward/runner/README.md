@@ -7,9 +7,9 @@ Build contract v2 (ruling t_b0a81554): state root is `$HERMES_KANBAN_HOME/stewar
 
 | Program | Job |
 |---|---|
-| `launcher.py tick` | Start one steward run when events wait or at the top of the hour; flock = one run at a time; at 15 min the run is stopped (the client and the steward home's own gateway daemon, see "At the limit" below); writes `control/heartbeat-steward` after every run; run records in `control/launcher-runs.jsonl`. Refuses (exit 2, nothing started) if `control/mode.json` is unreadable or the guard plugin is not enabled, is in `plugins.disabled`, or does not load (tried in a child interpreter: the plugin must import and register its `pre_tool_call` hook). A launch that fails is recorded `failed-to-launch` and exits 1. Only a run that ends `ok` marks the events and the hour as swept; after any other ending the trigger stays due and is retried (45 s, then doubling up to 15 min). |
-| `sender.py sweep` / `send` | The only path to the steward bot. Veto notices batch into one message per sweep (split only at Telegram's 4096-character limit). `control/sender.jsonl` records each attempt: `{"id": <attempt>, "kind", "ids": [<notice ids>], "accepted_at"}` the moment Telegram's server accepted it (the veto clock starts there; `ids` is the key the collector's clock reader looks in), or `error` (no clock; the notice stays queued). A notice accepted once is never sent again. A notice the server refuses as such (HTTP 400) is set aside with a record (`set_aside`) and does not hold up the others; any other failure stops the sweep until the next one. 23:00–07:00 Eastern holds non-urgent notices for the 07:00 batch; `repair`/`unstick`/urgent pass through the night in their own message. Every message shows the notice id. |
-| `listener.py` | Accepts only `STEWARD_OPERATOR_CHAT_ID`. Text shaped like a key or token is checked first, on the whole message, and dropped unsaved with a reply that it was not stored and the key should be changed. `no <id>`, `steward hold/pause/resume/promote`, `overturn <id>` (case, extra spaces, a leading slash and trailing punctuation do not matter) write `control/veto.jsonl`, `control/mode.json`, `control/overturns.jsonl` within seconds. The reply says what took effect and no more. Any other text is a note (`control/notes.jsonl`) acknowledged in one line. |
+| `launcher.py tick` | Start one steward run when events wait or at the top of the hour; flock = one run at a time; at 15 min the run is stopped (the client and the steward home's own gateway daemon, see "At the limit" below); writes `control/heartbeat-steward` after every run; run records in `control/launcher-runs.jsonl`. Refuses (exit 2, nothing started) if `control/mode.json` is unreadable, if the guard is not loaded (see "No guard, no run" below), or if a gateway daemon of the steward home is up that the launcher cannot vouch for. A launch that fails is recorded `failed-to-launch` and exits 1. Only a run that ends `ok` marks the events and the hour as swept; after any other ending the trigger stays due and is retried (45 s, then doubling up to 15 min). |
+| `sender.py sweep` / `send` | The only path to the steward bot. Veto notices batch into one message per sweep (split only at Telegram's 4096-character limit). `control/sender.jsonl` records each attempt: `{"id": <attempt>, "kind", "ids": [<notice ids>], "accepted_at"}` the moment Telegram's server accepted it (the veto clock starts there; `ids` is the key the collector's clock reader looks in), or `error` (no clock; the notice stays queued). A notice accepted once is never sent again. A notice the server refuses as such (HTTP 400) is set aside with a record (`set_aside`) and does not hold up the others; only a refusal of a message that carried that notice alone sets it aside (a refused batch is recorded `batch_refused` and its items are sent one by one). Any other failure stops the sweep until the next one. The accept record lists the veto-able notices in `veto_ids` and a digest of each notice text in `digests`; a queued notice that reuses an accepted id with another text is not sent, gets a `duplicate_id` record and moves to `rejected/`. 23:00–07:00 Eastern holds non-urgent notices for the 07:00 batch; `repair`/`unstick`/urgent pass through the night in their own message. Every message shows the notice id. |
+| `listener.py` | Accepts only `STEWARD_OPERATOR_CHAT_ID`. Text shaped like a key or token is checked first, on the whole message, and dropped unsaved with a reply that it was not stored and the key should be changed. `no <id>`, `steward hold/pause/resume/promote`, `overturn <id>` (case, extra spaces, a leading slash and trailing punctuation do not matter) write `control/veto.jsonl`, `control/mode.json`, `control/overturns.jsonl` within seconds. The reply says what took effect and no more: `no <id>` is a veto only for a notice that was sent as veto-able. Any other text is a note (`control/notes.jsonl`) acknowledged in one line. A message that cannot be handled is answered as such and skipped; it never holds up the messages behind it. |
 | `steward-ctl` | `pause`, `resume`, `status` from a shell; writes the same `control/mode.json`, so pause works with Telegram down. |
 
 ## Run mode (spike t_9b395c29 + ruling t_b0a81554 — do not "improve" this)
@@ -34,9 +34,34 @@ gateway, not another home's daemon, not a home whose path merely starts the same
 The run record gets `daemon_stopped` and `daemon_left` (pids). If something could
 not be stopped within `stop_settle_s` (30 s), the tick exits 1, `stop_pending` is
 set, and every later tick tries again and refuses to start a run until none is
-left. The launcher must run as the account that owns the daemon (it cannot see
-another account's processes). A run that ends by itself leaves its daemon alone
-(later runs attach to it; it exits after 600 s idle).
+left. The launcher must run as the account that owns the daemon: it cannot read
+another account's processes. Gateway processes it could not inspect are listed in
+the run record as `daemon_unreadable` (never signalled, never counted as gone), and
+the tick then exits 1: "none left" is only known for the launcher's own account.
+A run that ends by itself leaves its daemon alone (later runs attach to it; it
+exits after 600 s idle).
+
+**No guard, no run (review round 2, item A).** Before every run, in this order:
+1. the plugin's files are in the steward home;
+2. the home's `config.yaml` lists it under `plugins.enabled` and not under
+   `plugins.disabled`;
+3. the plugin imports and registers its `pre_tool_call` hook in a child interpreter;
+4. Hermes itself is asked, in a child process with the run's own environment and
+   working directory (`hermes_cli.plugins`: discovery, then the plugin's row): the
+   plugin must be found, enabled, without error, with the `pre_tool_call` hook.
+   Whatever makes Hermes skip the plugin shows here, because the same code decides.
+   The interpreter is `preflight_python` (`STEWARD_PREFLIGHT_PYTHON`), else the
+   command itself when it is a Python, else the one named on the first line of the
+   `hermes` script; if none is known, or Hermes cannot be asked, the launcher refuses;
+5. the daemon that would execute the turn: a run attaches to the home's gateway
+   daemon when one is up, and that daemon keeps what it loaded at its start. The
+   launcher vouches only for a daemon it saw start during one of its own runs (so
+   right after checks 1 to 4 passed), and only while the plugin's files and the
+   `plugins` lists are what they were then (`vouched` in
+   `control/launcher-state.json`: pid, start time, fingerprint). Any other gateway
+   daemon of the steward home means refusal; the launcher does not stop it (it
+   exits by itself after its idle time). After a change to the plugin or the
+   `plugins` lists the launcher therefore refuses until the old daemon has gone.
 
 ## mode.json rules (shared file; collector, listener and steward-ctl write it)
 
@@ -68,18 +93,23 @@ from the environment only, never logged) · `STEWARD_OPERATOR_CHAT_ID` (sender/
 listener) · `STEWARD_TG_API` (default `https://api.telegram.org`; twin:
 `http://fake-telegram:8081`) · launcher: `STEWARD_HERMES_HOME` (steward home),
 `STEWARD_HERMES_CMD`, `STEWARD_RUN_LIMIT_S`, `STEWARD_PROMPT`,
-`STEWARD_RETRY_FIRST_S`, `STEWARD_LAUNCHER_CONFIG` (default `runner.json` next to
-the program).
+`STEWARD_RETRY_FIRST_S`, `STEWARD_PREFLIGHT_PYTHON`, `STEWARD_LAUNCHER_CONFIG`
+(default `runner.json` next to the program).
+
+Files this part writes under `control/` with a replace (`mode.json`,
+`heartbeat-steward`, the launcher, sender and listener state files) get mode 0644
+whatever the umask, as the collector writes them: another account reads them.
 
 ## Tests
 
 Unit (stdlib `unittest`, hermetic, fake Telegram in-process that enforces the
-4096-character limit; about 50 s):
+4096-character limit, a stand-in `hermes_cli.plugins` for check 4; about 100 s):
 
     cd ci/estate-steward/runner && python3 -m unittest discover -s tests -p 'test_*.py'
     COLLECTOR_SRC=<collector part dir> ...   # also runs the collector's own clock reader
 
-`tests/test_review_r1.py` holds one or more tests per round-1 review finding.
+`tests/test_review_r1.py`, `test_review_r1_item1.py` and `test_review_r2.py` hold
+one or more tests per review finding.
 
 Twin acceptance (only on the estate twin; fake token, mock model, fake Telegram):
 
@@ -93,8 +123,15 @@ Twin acceptance (only on the estate twin; fake token, mock model, fake Telegram)
                                          # afterwards, other gateways untouched, next run
                                          # normal; T8 the
                                          # launcher refuses a real run when the guard
-                                         # cannot load or is disabled
+                                         # cannot load or is disabled; T10 it refuses
+                                         # when Hermes skips the plugin (plugin.yaml not
+                                         # YAML) and while a daemon started without the
+                                         # guard is up; later runs use its own daemon
     tests/twin/run_twin_tests.sh unit    # one launcher tick through systemd/twin/run.sh
+    tests/twin/run_twin_tests.sh accounts  # two accounts (starts as root in the twin):
+                                         # mode.json and heartbeat-steward stay readable
+                                         # by a second account; a gateway of another
+                                         # account is reported, not counted as gone
 
 `tests/twin/steps_mock.py` is this card's throwaway rig (like the tools card's): a
 steps-capable OpenAI-compatible model on 127.0.0.1 inside the twin container; its
@@ -119,6 +156,16 @@ not this card.
 - A set-aside (HTTP 400) record has `error` and no `accepted_at`; if it is the
   newest line of `control/sender.jsonl` the collector's sender-failing window
   counts from it until the next accepted send.
+  The same holds for a `duplicate_id` record.
 - `out/notify/sent/` and `rejected/` are not pruned by this part.
-- The guard load check proves the plugin imports and registers its hook in a child
-  interpreter; it does not ask the running Hermes whether it loaded the plugin.
+- Check 4 asks a fresh Hermes process, not the daemon: for a daemon that is already
+  up the launcher relies on having seen it start (check 5), not on a question put
+  to the daemon. A daemon someone else starts while one of the launcher's runs is
+  in progress would be taken for that run's own.
+- Check 4 reads two Hermes internals (`PluginManager._plugins`, `hooks_registered`)
+  for the hook names; where they are missing it falls back to the public hook count.
+- A gateway process of another account cannot be inspected: it is reported
+  (`daemon_unreadable`) and does not by itself stop new runs. Launcher and daemon
+  must be one account for the limit and for check 5 to mean anything.
+- Not settled here (needs an orchestrator ruling): a run that ends before the limit
+  in any way but `ok` leaves its turn in the daemon with the lock free.

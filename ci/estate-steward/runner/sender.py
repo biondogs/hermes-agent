@@ -20,7 +20,16 @@ Rules implemented here (design 3.3, 3.5, 3.6; card t_d674f83d AC2):
     record in ``control/sender.jsonl`` is skipped;
   * a notice the server refuses as such (HTTP 400) is set aside in
     ``out/notify/rejected/`` with a record and does not hold up the others; any
-    other failure is trouble with sending and stops the sweep until the next one;
+    other failure is trouble with sending and stops the sweep until the next one.
+    A notice is set aside only when the server refused a message that carried that
+    notice alone: a refused batch is recorded (``batch_refused``) and its items
+    are then sent one by one;
+  * the accept record lists the veto-able notices it carried in ``veto_ids`` (the
+    listener answers ``no <id>`` as a veto only for those) and a digest of each
+    notice's text in ``digests``;
+  * a queued notice whose id was already accepted with another text (ids must not
+    be reused) is not sent: it gets a ``duplicate_id`` record and its file moves
+    to ``out/notify/rejected/``;
   * between 23:00 and 07:00 Eastern, non-urgent notices are held and go out in the
     first batch after 07:00; repair and unstick notices (and anything marked urgent)
     go through at night, each in its own message;
@@ -38,6 +47,7 @@ import argparse
 import errno
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import sys
@@ -68,6 +78,12 @@ def clip(text, room):
     while tg_len(text[:keep]) > room - tg_len(mark) and keep > 0:
         keep -= 1                       # astral characters count double
     return text[:keep] + mark
+
+
+def text_digest(text):
+    """Short digest of a notice's text: tells a leftover queue file of a notice
+    that was already sent from a new notice that reuses the id."""
+    return hashlib.sha256(str(text).encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def is_vetoable(notice):
@@ -118,13 +134,18 @@ class Sender:
         rc.append_jsonl(self.paths.sender, rec)
 
     # -- low-level send -----------------------------------------------------
-    def send_text(self, text, kind="message", ids=None, attempt_id=None, chat_id=None):
+    def send_text(self, text, kind="message", ids=None, attempt_id=None, chat_id=None,
+                  veto_ids=None, digests=None):
         """Send one message. On success records accepted_at and returns the
         Telegram message id; on failure records the error and raises rc.TgError
-        (``.rejected`` true when the server refused this message as such; the record
-        then carries ``set_aside``). The record is written before the exception
-        propagates, so a failed send starts no veto clock and the collector's
-        sender-failure window can open."""
+        (``.rejected`` true when the server refused this message as such). A
+        refused message that carried ONE notice records ``set_aside``; a refused
+        message that carried several records ``batch_refused`` and sets nothing
+        aside: the server did not say which of them it cannot take. The record is
+        written before the exception propagates, so a failed send starts no veto
+        clock and the collector's sender-failure window can open.
+        ``veto_ids``: those of ``ids`` that are veto-able; ``digests``: {id: digest
+        of the notice text}. Both go into the accept record."""
         attempt_id = attempt_id or self._new_attempt_id()
         chat = chat_id if chat_id is not None else rc.operator_chat_id()
         ids = [i for i in (ids or []) if i]
@@ -134,13 +155,19 @@ class Sender:
         except rc.TgError as exc:
             rec = {"id": attempt_id, "kind": kind, "ids": ids, "error": str(exc)}
             if exc.rejected:
-                rec["set_aside"] = True
+                rec["set_aside" if len(ids) <= 1 else "batch_refused"] = True
             self._record(rec)
             raise
         accepted = self.now_fn()
         msg_id = (result or {}).get("message_id")
-        self._record({"id": attempt_id, "kind": kind, "ids": ids,
-                      "message_id": msg_id, "accepted_at": accepted})
+        rec = {"id": attempt_id, "kind": kind, "ids": ids,
+               "message_id": msg_id, "accepted_at": accepted}
+        veto_ids = [i for i in (veto_ids or []) if i in ids]
+        if veto_ids:
+            rec["veto_ids"] = veto_ids
+        if digests:
+            rec["digests"] = {i: d for i, d in digests.items() if i in ids}
+        self._record(rec)
         return msg_id
 
     def _new_attempt_id(self):
@@ -149,15 +176,19 @@ class Sender:
 
     # -- queue ----------------------------------------------------------------
     def _history(self):
-        """(accepted ids, set-aside ids) from control/sender.jsonl: the record of
-        truth for 'this notice was already dealt with', however old."""
-        accepted, aside = set(), set()
+        """({accepted id: text digest or None}, set-aside ids) from
+        control/sender.jsonl: the record of truth for 'this notice was already
+        dealt with', however old. An id counts as set aside only from a record
+        that names it alone (a refused batch sets nothing aside)."""
+        accepted, aside = {}, set()
         for rec in rc.read_jsonl(self.paths.sender):
             ids = rec.get("ids") if isinstance(rec.get("ids"), list) else []
             if rec.get("accepted_at") and not rec.get("error"):
-                accepted.update(ids)
-            elif rec.get("set_aside"):
-                aside.update(ids)
+                digests = rec.get("digests") if isinstance(rec.get("digests"), dict) else {}
+                for nid in ids:
+                    accepted[nid] = digests.get(nid)
+            elif rec.get("set_aside") and len(ids) == 1:
+                aside.add(ids[0])
         return accepted, aside
 
     def _file_away(self, notice, folder):
@@ -169,7 +200,9 @@ class Sender:
         except OSError:
             pass
 
-    def pending(self):
+    def pending(self, duplicates=None):
+        """The queue. ``duplicates`` (a list) collects the ids of queued notices
+        that reuse the id of a notice already accepted with another text."""
         accepted, aside = self._history()
         out = []
         for path in sorted(glob.glob(os.path.join(self.paths.notify, "*.json"))):
@@ -184,7 +217,21 @@ class Sender:
             notice["id"] = nid
             notice["_path"] = path
             if nid in accepted:
-                self._file_away(notice, self.paths.notify_sent)
+                was = accepted[nid]
+                if was is None or was == text_digest(notice.get("text", "")):
+                    # the queue file of a notice that did go out (a move that failed)
+                    self._file_away(notice, self.paths.notify_sent)
+                    continue
+                # another notice under an id that was already used: never sent
+                # (the id's veto clock and replies belong to the first one), and
+                # never dropped without a trace
+                self._record({"id": self._new_attempt_id(), "kind": notice.get("kind", "notice"),
+                              "ids": [nid], "duplicate_id": True,
+                              "error": "not sent: notice id %s was already used by a notice "
+                                       "accepted earlier; ids must not be reused" % nid})
+                self._file_away(notice, self.paths.notify_rejected)
+                if duplicates is not None:
+                    duplicates.append(nid)
             elif nid in aside:
                 self._file_away(notice, self.paths.notify_rejected)
             else:
@@ -203,7 +250,7 @@ class Sender:
             except OSError as exc:
                 if exc.errno in (errno.EAGAIN, errno.EACCES):
                     return {"busy": True, "quiet": None, "sent": [], "held": [],
-                            "failed": [], "rejected": []}
+                            "failed": [], "rejected": [], "duplicate": []}
                 raise
             summary = self._sweep_locked(now_utc)
             rc.atomic_write(self.paths.sender_state,
@@ -212,16 +259,19 @@ class Sender:
 
     def _sweep_locked(self, now_utc):
         quiet = rc.is_quiet_hours(rc.eastern_now(now_utc))
-        notices = self.pending()
+        duplicate = []
+        notices = self.pending(duplicate)
         sent, failed, rejected = [], [], []
         summary = {"quiet": quiet, "sent": sent, "held": [], "failed": failed,
-                   "rejected": rejected}
+                   "rejected": rejected, "duplicate": duplicate}
 
         def deliver(text, kind, group):
             """True = carry on with the queue; False = sending is in trouble, stop."""
             ids = [n["id"] for n in group]
             try:
-                self.send_text(text, kind=kind, ids=ids)
+                self.send_text(text, kind=kind, ids=ids,
+                               veto_ids=[n["id"] for n in group if is_vetoable(n)],
+                               digests={n["id"]: text_digest(n.get("text", "")) for n in group})
             except rc.TgError as exc:
                 if not exc.rejected:
                     failed.extend(ids)
@@ -312,7 +362,9 @@ def main(argv=None):
         print(json.dumps({"held": nid, "quiet": True}))
         return 0
     try:
-        mid = sender.send_text(text, kind=args.kind, ids=[args.nid] if args.nid else None)
+        mid = sender.send_text(text, kind=args.kind, ids=[args.nid] if args.nid else None,
+                               veto_ids=[args.nid] if args.kind == BATCH_KIND else None,
+                               digests={args.nid: text_digest(text)} if args.nid else None)
     except rc.TgError as exc:
         print(json.dumps({"error": str(exc), "rejected": exc.rejected}))
         return 1

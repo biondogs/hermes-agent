@@ -30,7 +30,7 @@ run_phase () {
     local log="$OUT/runner-twin-$phase-$STAMP.log"
     {
         echo "$RECEIPT_HEAD"
-        echo "image: $IMAGE_TAG id=sha256:$IMAGE_SHA"
+        echo "image: $IMAGE_TAG id=$IMAGE_SHA"
         docker exec -u 1000:1000 "$CONTAINER" bash -c \
           'echo "hostname=$(hostname) interpreter=$(python3 -V 2>&1) uid=$(id -u)"; \
            echo "hermes-agent head=$(cd /opt/twin/hermes-agent && git rev-parse --short HEAD)"; \
@@ -49,7 +49,7 @@ run_phase () {
     local rc=$?
     set -e
     echo "phase $phase rc=$rc" >> "$log"
-    cp "$log" /dev/stdout
+    cat "$log"
     return $rc
 }
 
@@ -59,7 +59,7 @@ run_unit () {
     local log="$OUT/runner-twin-unit-$STAMP.log"
     {
         echo "$RECEIPT_HEAD"
-        echo "image: $IMAGE_TAG id=sha256:$IMAGE_SHA"
+        echo "image: $IMAGE_TAG id=$IMAGE_SHA"
         docker exec -u 1000:1000 "$CONTAINER" bash -c \
           'echo "hostname=$(hostname) interpreter=$(python3 -V 2>&1) uid=$(id -u)"; \
            echo -n "hermes on PATH for this account: "; command -v hermes || echo "no (rc 127)"; \
@@ -93,7 +93,30 @@ STEWARD-RIG-STEPS: $steps" \
     grep -q 'tick 2 exit=0' "$log" || rc=1
     grep -q 'idle: no events waiting' "$log" || rc=1
     echo "phase unit rc=$rc (tick 1 must record outcome ok through run.sh; tick 2 must be idle)" >> "$log"
-    cp "$log" /dev/stdout
+    cat "$log"
+    return $rc
+}
+
+# Two accounts (review round 2, items C and H). Starts as root inside the twin
+# only to become uid 1000 (the estate account) and uid 1001 (a second account).
+run_accounts () {
+    local log="$OUT/runner-twin-accounts-$STAMP.log"
+    {
+        echo "$RECEIPT_HEAD"
+        echo "image: $IMAGE_TAG id=$IMAGE_SHA"
+        docker exec "$CONTAINER" sh -c \
+          'echo "hostname=$(hostname) interpreter=$(python3 -V 2>&1) started-as-uid=$(id -u)"; \
+           echo -n "host-home-absent: "; [ ! -e /home/arch ] && echo yes || echo NO'
+    } > "$log"
+    docker exec "$CONTAINER" rm -rf /opt/twin-runner /tmp/runner-twin-accounts
+    docker cp "$SRC" "$CONTAINER:/opt/twin-runner"
+    set +e
+    docker exec -e RUNNER_SRC=/opt/twin-runner "$CONTAINER" \
+        python3 /opt/twin-runner/tests/twin/twin_accounts.py >> "$log" 2>&1
+    local rc=$?
+    set -e
+    echo "phase accounts rc=$rc" >> "$log"
+    cat "$log"
     return $rc
 }
 
@@ -101,6 +124,7 @@ case "$PHASE" in
     quick) run_phase quick ;;
     live)  run_phase live ;;
     unit)  run_unit ;;
-    all)   run_phase quick && run_phase live && run_unit ;;
-    *) echo "usage: run_twin_tests.sh quick|live|unit|all" >&2; exit 2 ;;
+    accounts) run_accounts ;;
+    all)   run_phase quick && run_phase live && run_unit && run_accounts ;;
+    *) echo "usage: run_twin_tests.sh quick|live|unit|accounts|all" >&2; exit 2 ;;
 esac

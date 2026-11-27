@@ -31,6 +31,8 @@ class FakeTG:
         self.failing = False
         self.status = None          # force this HTTP status on every sendMessage
         self.poison = []            # substrings the server answers 400 for
+        self.down_after = None      # go down after this many sendMessage requests
+        self.requests = 0
         self.refused = []
         self.lock = threading.Lock()
         outer = self
@@ -53,6 +55,9 @@ class FakeTG:
                 path = self.path
                 if path.endswith("/sendMessage"):
                     with outer.lock:
+                        outer.requests += 1
+                        if outer.down_after is not None and outer.requests > outer.down_after:
+                            outer.failing = True
                         if outer.failing:
                             self._send(500, {"ok": False, "description": "down"})
                             return
@@ -109,12 +114,86 @@ class FakeTG:
         self.server.server_close()
 
 
+# A stand-in for the one piece of Hermes the launcher asks (review round 2, item A):
+# ``hermes_cli.plugins`` with discover_plugins / get_plugin_manager().list_plugins().
+# What it reports is read from <HERMES_HOME>/fake-hermes-plugins.json when that file
+# exists ({"rows": [...]} or {"raise": "..."}); otherwise the guard plugin is
+# reported loaded, enabled, with its pre_tool_call hook. The unit tests stay
+# hermetic: no real Hermes is imported. The real loader is used on the twin.
+FAKE_HERMES_PLUGINS = '''
+import json, os
+
+_GOOD = [{"name": "steward-tools", "enabled": True, "error": None, "hooks": 1,
+          "hook_names": ["pre_tool_call"]}]
+
+
+def _spec():
+    path = os.path.join(os.environ.get("HERMES_HOME", ""), "fake-hermes-plugins.json")
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except OSError:
+        return {"rows": _GOOD}
+
+
+class _Manifest:
+    def __init__(self, name):
+        self.name = name
+
+
+class _Loaded:
+    def __init__(self, row):
+        self.manifest = _Manifest(row["name"])
+        self.hooks_registered = list(row.get("hook_names") or [])
+        self.deferred = bool(row.get("deferred"))
+
+
+class _Manager:
+    def __init__(self):
+        spec = _spec()
+        if spec.get("raise"):
+            raise RuntimeError(spec["raise"])
+        self.rows = spec.get("rows") or []
+        self._plugins = {r["name"]: _Loaded(r) for r in self.rows}
+
+    def list_plugins(self):
+        return [{k: v for k, v in r.items() if k != "hook_names"} for r in self.rows]
+
+
+def discover_plugins(force=False):
+    return None
+
+
+def get_plugin_manager():
+    return _Manager()
+'''
+
+
+def install_fake_hermes(tmp):
+    """Write the stand-in package and return the directory to put on PYTHONPATH."""
+    lib = os.path.join(tmp, "fake-hermes-lib")
+    os.makedirs(os.path.join(lib, "hermes_cli"), exist_ok=True)
+    with open(os.path.join(lib, "hermes_cli", "__init__.py"), "w") as fh:
+        fh.write("")
+    with open(os.path.join(lib, "hermes_cli", "plugins.py"), "w") as fh:
+        fh.write(FAKE_HERMES_PLUGINS)
+    return lib
+
+
+def hermes_reports(steward_home, rows=None, raises=None):
+    """Set what the stand-in Hermes says about the plugins of this home."""
+    spec = {"raise": raises} if raises else {"rows": rows or []}
+    with open(os.path.join(steward_home, "fake-hermes-plugins.json"), "w") as fh:
+        json.dump(spec, fh)
+
+
 class RunnerCase(unittest.TestCase):
     """Temp state root (contract v2 layout) + fake TG wired through the env."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="runner-test-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.fake_hermes_lib = install_fake_hermes(self.tmp)
         self.home = os.path.join(self.tmp, "estate-home")
         self.paths = rc.Paths(self.home)
         self.paths.ensure()
@@ -124,7 +203,13 @@ class RunnerCase(unittest.TestCase):
         patch = {"HERMES_KANBAN_HOME": self.home,
                  "STEWARD_BOT_TOKEN": TOKEN,
                  "STEWARD_OPERATOR_CHAT_ID": str(OPERATOR),
-                 "STEWARD_TG_API": self.tg.url}
+                 "STEWARD_TG_API": self.tg.url,
+                 # the launcher's "ask Hermes" check: this interpreter, and the
+                 # stand-in hermes_cli in front of anything else
+                 "STEWARD_PREFLIGHT_PYTHON": sys.executable,
+                 "PYTHONPATH": self.fake_hermes_lib + (
+                     os.pathsep + os.environ["PYTHONPATH"]
+                     if os.environ.get("PYTHONPATH") else "")}
         old = {}
         for k, v in patch.items():
             old[k] = os.environ.get(k)

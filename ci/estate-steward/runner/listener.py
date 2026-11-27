@@ -15,7 +15,10 @@ A small program with no AI in it (design 0, 3.5, 3.6; card t_d674f83d AC3):
   * the reply says what took effect, never more: a ``no <id>`` that matches no veto
     item sent to him says so; a resume or promote that was sent before the pause or
     demotion it would undo is not applied and says so;
-  * any other text is saved to control/notes.jsonl and acknowledged in one line.
+  * any other text is saved to control/notes.jsonl and acknowledged in one line;
+  * ``no <id>`` is answered as a veto only for a notice that was sent as veto-able;
+  * a message that cannot be handled is answered as such and skipped: it never
+    holds up the messages behind it.
 
 Acks go through the sender module — the sender is the only path to the bot.
 The bot token comes from the environment only and is never logged.
@@ -93,23 +96,40 @@ class Listener:
 
     # -- veto items ----------------------------------------------------------
     def _veto_items(self):
-        """({lower id: id as sent}, {id: released_at}) from the sender's accepted
-        records and the collector's release records."""
-        sent = {}
+        """({lower id: id as sent} of the veto-able notices sent to him, the same
+        for the other notices sent to him, {id: released_at}) from the sender's
+        accepted records and the collector's release records. A notice counts as
+        veto-able when the sender listed it in ``veto_ids`` (records written before
+        that key existed: when the message's kind was ``veto``)."""
+        sent, other = {}, {}
         for rec in rc.read_jsonl(self.paths.sender):
             if rec.get("accepted_at") and not rec.get("error"):
-                for nid in rec.get("ids") if isinstance(rec.get("ids"), list) else []:
-                    sent[str(nid).lower()] = str(nid)
+                ids = rec.get("ids") if isinstance(rec.get("ids"), list) else []
+                if isinstance(rec.get("veto_ids"), list):
+                    vetoable = set(str(i) for i in rec["veto_ids"])
+                else:
+                    vetoable = set(str(i) for i in ids) if rec.get("kind") == "veto" else set()
+                for nid in ids:
+                    (sent if str(nid) in vetoable else other)[str(nid).lower()] = str(nid)
+        for low in sent:
+            other.pop(low, None)
         released = {}
         for rec in rc.read_jsonl(self.paths.veto):
             if str(rec.get("action", "")).lower() == "released" and rec.get("id"):
                 released[str(rec["id"])] = rec.get("at", "?")
-        return sent, released
+        return sent, other, released
 
     def _veto(self, typed):
-        sent, released = self._veto_items()
+        sent, other, released = self._veto_items()
         item = sent.get(typed.lower())
         rec = {"id": item or typed, "action": "veto", "at": rc.now_iso()}
+        if item is None and typed.lower() in other:
+            # sent to him, but not as something he can veto (a repair notice, a
+            # digest): there is no waiting item behind it to stop
+            rec.update({"id": other[typed.lower()], "matched": False, "not_veto_item": True})
+            rc.append_jsonl(self.paths.veto, rec)
+            return ("recorded, but %s is not a veto item: it was a notice with nothing "
+                    "waiting behind it, so nothing was stopped." % other[typed.lower()])
         if item is None:
             rec["matched"] = False
             rc.append_jsonl(self.paths.veto, rec)
@@ -199,9 +219,23 @@ class Listener:
             # no usable send time = treated as older than anything (resume and
             # promote are then not applied; pause, veto and notes always are)
             sent_epoch = float(date) if isinstance(date, (int, float)) and date > 0 else 0.0
-            ack = self.handle(text, sent_epoch)
+            try:
+                ack = self.handle(text, sent_epoch)
+            except Exception as exc:
+                # One message that cannot be handled must not stop the ones behind
+                # it (a 'steward pause' may be next). Only the error's type is
+                # shown: the message text is never echoed or logged.
+                print("listener: a message could not be handled (%s)" % type(exc).__name__,
+                      file=sys.stderr)
+                ack = ("that message could not be handled (internal error: %s). Take it "
+                       "as not applied; send it again, or use steward-ctl for pause and "
+                       "resume." % type(exc).__name__)
             self._ack(ack)
             handled += 1
+            # the offset moves with each message, so a later failure never makes
+            # this one be read again
+            if uid > self._offset():
+                self._set_offset(uid)
         if max_seen > self._offset():
             self._set_offset(max_seen)
         return handled
@@ -233,6 +267,11 @@ def main(argv=None):
             if idle_errors in (30, 300):
                 print("listener: still failing after %d polls" % idle_errors,
                       file=sys.stderr)
+        except Exception as exc:
+            # anything else in one poll (a reply of an unexpected shape) must not
+            # end the loop either; type only, never the content
+            idle_errors += 1
+            print("listener: poll failed (%s)" % type(exc).__name__, file=sys.stderr)
         if args.once:
             return 0
         if deadline is not None and time.monotonic() >= deadline:

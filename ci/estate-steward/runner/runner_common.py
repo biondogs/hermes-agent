@@ -120,6 +120,13 @@ def is_quiet_hours(ny_dt=None):
 
 
 # ------------------------------------------------------------------ files
+# Files this part writes under control/ are read by other parts and, in the approved
+# profile layout, by another account (the guard reads mode.json before every call).
+# mkstemp makes them 0600; they get the bits the collector gives the same files
+# (collector common.write_json_atomic: 0644), whatever the umask.
+SHARED_FILE_MODE = 0o644
+
+
 def atomic_write(path, text):
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
@@ -127,6 +134,7 @@ def atomic_write(path, text):
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(text)
+            os.fchmod(fh.fileno(), SHARED_FILE_MODE)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -161,9 +169,11 @@ def read_jsonl(path, limit=None):
             if not line:
                 continue
             try:
-                out.append(json.loads(line))
+                rec = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(rec, dict):         # a line that is not an object is not a record
+                out.append(rec)
     if limit:
         out = out[-limit:]
     return out

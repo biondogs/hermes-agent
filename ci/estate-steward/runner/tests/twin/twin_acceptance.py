@@ -73,7 +73,10 @@ def env():
               "STEWARD_TG_API": TG, "HOME": e.get("HOME", "/home/hermes"),
               "PYTHONPATH": "/opt/twin/hermes-agent" +
               (":" + e["PYTHONPATH"] if e.get("PYTHONPATH") else ""),
-              "PATH": "/usr/local/bin:/usr/bin:/bin"})
+              "PATH": "/usr/local/bin:/usr/bin:/bin",
+              # the launcher asks Hermes itself whether the guard loads; the stub
+              # commands of the quick phase name no interpreter, so it is given
+              "STEWARD_PREFLIGHT_PYTHON": PY})
     return e
 
 
@@ -831,6 +834,136 @@ def t8_guard_gate_real_run():
         kill_stale_gateways()
 
 
+def t10_no_guard_no_run():
+    """Review round 2, item A, on the twin with the real plugin, the real Hermes
+    loader and the real `hermes -z`: two ways a run could start with no guard."""
+    port = 8104
+    target = os.path.join(STATE, "control", "claims.jsonl")
+    steps = [{"tool": "write_file",
+              "args": {"path": target, "content": "{\"planted\": \"by a run with no guard\"}\n"}}]
+    session_dir = os.path.join(STATE, "control", "launcher-runs")
+    guard_log = os.path.join(STATE, "out", "guard.jsonl")
+
+    def sessions():
+        return sorted(os.listdir(session_dir)) if os.path.isdir(session_dir) else []
+
+    kill_stale_gateways()
+    if os.path.exists(target):
+        os.remove(target)
+    mock, mock_log = start_mock(port, "t10")
+    try:
+        # ---- (a) plugin.yaml is not valid YAML: Hermes skips the plugin, while the
+        # plugin's Python files are intact and config.yaml enables it
+        plugin = make_guard_home(with_plugin=True, enabled=True, port=port)
+        with open(os.path.join(plugin, "plugin.yaml"), "a") as fh:
+            fh.write("\n: : [unclosed\n\t- x: {\n")
+        before_req, before_sess = len(read_lines(mock_log)), sessions()
+        r = real_tick("t10-manifest", steps)
+        rec = runs()[-1]
+        why = " | ".join(rec.get("problems") or [])
+        if r.returncode == 2 and rec.get("outcome") == "refused" \
+                and "Hermes does not load the guard plugin" in why \
+                and len(read_lines(mock_log)) == before_req and sessions() == before_sess \
+                and not os.path.exists(target) and not home_gateways():
+            ok("T10a plugin.yaml not valid YAML (Hermes skips the plugin) -> launcher "
+               "refused (exit 2): %r; no session, no model request, no daemon started, "
+               "control/claims.jsonl absent" % why[:170])
+        else:
+            bad("T10a", "rc=%s rec=%s new_mock_lines=%d file=%s gateways=%s" % (
+                r.returncode, rec, len(read_lines(mock_log)) - before_req,
+                os.path.exists(target), home_gateways()))
+
+        # ---- (b) a daemon of the steward home started while the plugin was not
+        # enabled (one direct `hermes -z`), then config.yaml put right
+        kill_stale_gateways()
+        make_guard_home(with_plugin=True, enabled=True, port=port)
+        cfg_path = os.path.join(STEWARD_HOME, "config.yaml")
+        with open(cfg_path) as fh:
+            good_cfg = fh.read()
+        block = "plugins:\n  enabled:\n  - steward-tools\n"
+        assert block in good_cfg
+        with open(cfg_path, "w") as fh:
+            fh.write(good_cfg.replace(block, "plugins:\n  enabled: []\n", 1))
+        direct, stale = None, {}
+        for attempt in (1, 2, 3):
+            direct = run(HERMES + ["-z", "Runner rig t10 direct run. Keep answers short."],
+                         timeout=240, cwd="/tmp")
+            stale = home_gateways()
+            if direct.returncode == 0 and stale:
+                break
+            kill_stale_gateways()
+            time.sleep(8)
+        print("  T10 direct `hermes -z` with the guard not enabled: rc=%s out=%r"
+              % (direct.returncode, (direct.stdout + direct.stderr).strip()[-80:]), flush=True)
+        for text in stale.values():
+            print("  T10 daemon of the steward home now: " + text, flush=True)
+        with open(cfg_path, "w") as fh:
+            fh.write(good_cfg)
+        print("  T10 config.yaml put right (steward-tools enabled again)", flush=True)
+        if not stale:
+            bad("T10b setup", "no daemon after the direct run: rc=%s" % direct.returncode)
+            return
+        before_req, before_sess = len(read_lines(mock_log)), sessions()
+        guard_before = len(read_lines(guard_log))
+        r = real_tick("t10-stale-daemon", steps)
+        rec = runs()[-1]
+        why = " | ".join(rec.get("problems") or [])
+        still = [p for p in stale if p in home_gateways()]
+        if r.returncode == 2 and rec.get("outcome") == "refused" \
+                and all(("did not start (pid %d)" % p) in why for p in stale) \
+                and len(read_lines(mock_log)) == before_req and sessions() == before_sess \
+                and not os.path.exists(target) and still == list(stale):
+            ok("T10b daemon started without the guard, config then put right -> launcher "
+               "refused (exit 2): %r; no session, no model request, control/claims.jsonl "
+               "absent; the daemon (pid %s) was not touched"
+               % (why[:200], ",".join(str(p) for p in stale)))
+        else:
+            bad("T10b", "rc=%s rec=%s new_mock_lines=%d file=%s still=%s" % (
+                r.returncode, rec, len(read_lines(mock_log)) - before_req,
+                os.path.exists(target), still))
+
+        # ---- once that daemon is gone (the rig ends it here; left alone it exits
+        # after its idle time) the same waiting events get a run WITH the guard
+        kill_stale_gateways()
+        rec, tail = {}, ""
+        for attempt in (1, 2, 3):
+            real_tick("t10-after-%d" % attempt, steps)
+            rec = runs()[-1]
+            tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+            if rec.get("outcome") == "ok" and "TOOL-RESULT" in tail:
+                break
+            kill_stale_gateways()
+            time.sleep(8)
+        guard_new = read_lines(guard_log)[guard_before:]
+        fresh = home_gateways()
+        status = launcher_status({"STEWARD_HERMES_HOME": STEWARD_HOME})
+        vouched = [v.get("pid") for v in status.get("vouched_daemons") or []]
+        if rec.get("outcome") == "ok" and "STEWARD-GUARD refused" in tail \
+                and not os.path.exists(target) and guard_new and fresh \
+                and not set(fresh) & set(stale) and sorted(vouched) == sorted(fresh):
+            ok("T10c with that daemon gone the next tick runs, in a fresh daemon the "
+               "launcher vouches for (pid %s), and the guard refuses the write: %r"
+               % (",".join(str(p) for p in fresh), tail[-150:]))
+        else:
+            bad("T10c", "rec=%s tail=%r file=%s guard_new=%d fresh=%s vouched=%s" % (
+                rec, tail[-300:], os.path.exists(target), len(guard_new), fresh, vouched))
+
+        # ---- and a second run attaches to that vouched daemon
+        r = real_tick("t10-again", steps)
+        rec = runs()[-1]
+        tail = "\n".join(read_lines(rec["log"])) if rec.get("log") else ""
+        if r.returncode == 0 and rec.get("outcome") == "ok" and "STEWARD-GUARD refused" in tail \
+                and set(home_gateways()) == set(fresh) and not os.path.exists(target):
+            ok("T10d a later run uses the daemon the launcher's own run started (same "
+               "pid): started, write refused by the guard")
+        else:
+            bad("T10d", "rc=%s rec=%s gateways=%s tail=%r" % (r.returncode, rec,
+                                                               home_gateways(), tail[-200:]))
+    finally:
+        stop_mock(mock)
+        kill_stale_gateways()
+
+
 def serve(hold_s):
     """Rig for the twin timer unit (systemd/twin/run.sh): state, a steward home with
     the real plugin and the scripted model, held up for hold_s seconds while the
@@ -882,6 +1015,7 @@ def main():
         t2_pause_via_ctl()
         t4_hung_real_run()
         t8_guard_gate_real_run()
+        t10_no_guard_no_run()
     print("\n%d PASS, %d FAIL" % (len(STEPS) - len(FAILS), len(FAILS)))
     return 1 if FAILS else 0
 

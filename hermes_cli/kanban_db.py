@@ -4760,11 +4760,15 @@ def schedule_task(
 
 # --- Worker context builder (what a spawned worker sees) ---
 
-def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
+def build_worker_context(conn: sqlite3.Connection, task_id: str, *, dedup_for_show: bool = False) -> str:
     """Everything a worker should read about its task: header, body,
     attachments, prior attempts, done-parent handoffs, the assignee's recent
     work, comments. Lists are tail-capped and fields char-capped
-    (``_CTX_MAX_*``) so the prompt stays bounded on pathological boards."""
+    (``_CTX_MAX_*``) so the prompt stays bounded on pathological boards.
+
+    ``dedup_for_show`` (kanban_show's copy, LOCAL HOTFIX t_1007be24) leaves out the body and
+    the comment thread, which the same tool result already carries as ``task.body`` and
+    ``comments``; re-embedding them was ~40% of large kanban_show payloads."""
     task = get_task(conn, task_id)
     if not task:
         raise ValueError(f"unknown task {task_id}")
@@ -4775,12 +4779,17 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
     lines: list[str] = []
-    _ctx_header(lines, task)
+    _ctx_header(lines, task, include_body=not dedup_for_show)
+    if dedup_for_show:
+        lines.append("_(Body and comment thread are not repeated here: read `task.body` and "
+                     "`comments` in this kanban_show result.)_")
+        lines.append("")
     _ctx_attachments(lines, list_attachments(conn, task_id))
     _ctx_prior_attempts(lines, conn, task_id, now)
     _ctx_parent_results(lines, conn, task_id, now)
     _ctx_role_history(lines, conn, task, now)
-    _ctx_comments(lines, list_comments(conn, task_id), now)
+    if not dedup_for_show:
+        _ctx_comments(lines, list_comments(conn, task_id), now)
     return "\n".join(lines).rstrip() + "\n"
 
 

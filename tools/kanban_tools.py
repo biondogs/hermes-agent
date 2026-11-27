@@ -751,22 +751,148 @@ def _handle_show(args: dict, **kw) -> str:
                 "task to show by default. Call kanban_list to see task ids on "
                 "the board, then kanban_show(task_id=<id>) for full state."),
         })
+    tails = _show_tail_args(args)
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
-        return json.dumps({
-            "task": _fields(task, _TASK_FIELDS),
-            "parents": kb.parent_ids(conn, tid),
-            # Non-terminal parents; on a running card this means the dependency
-            # gate is not holding it and kanban_complete will refuse.
-            "unsatisfied_parents": [
-                {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
-            "children": kb.child_ids(conn, tid),
-            "comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
-            # Capped; full log via CLI.
-            "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
-            "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
-            # Same string build_worker_context hands the dispatcher at spawn time.
-            "worker_context": kb.build_worker_context(conn, tid)})
+        return json.dumps(_bounded_show_payload(
+            {
+                "task": _fields(task, _TASK_FIELDS),
+                "parents": kb.parent_ids(conn, tid),
+                # Non-terminal parents; on a running card this means the dependency
+                # gate is not holding it and kanban_complete will refuse.
+                "unsatisfied_parents": [
+                    {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
+                "children": kb.child_ids(conn, tid),
+                # Same build as the dispatcher's spawn-time context, minus the body and comment
+                # thread this result already carries (LOCAL HOTFIX t_1007be24).
+                "worker_context": kb.build_worker_context(conn, tid, dedup_for_show=True)},
+            comments=[_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
+            events=[_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)],
+            runs=[_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
+            tails=tails))
+
+
+# --- kanban_show bounding (LOCAL HOTFIX t_1007be24) ---
+# Board butlers and other kanban-only seats have no read_file / execute_code, so a kanban_show
+# that spills past the 100K persist threshold is unreadable for them (74 spills 2026-10-23 →
+# 2026-11-18; g01-butler answered t_01c471ae from memory after two). The result keeps the newest
+# items of each list and bounds itself under the threshold, reporting what it left out.
+KANBAN_SHOW_EVENTS_DEFAULT = 50          # the historical events cap
+KANBAN_SHOW_TAIL_MAX = 500
+KANBAN_SHOW_SELF_BOUND_CHARS = 90_000    # headroom under the 100K default spill threshold
+_SHOW_SECTIONS = ("comments", "events", "runs")
+_SHOW_MIN_KEEP = {"comments": 3, "events": 5, "runs": 2}
+_SHOW_FIELD_CAP = 2_000                  # per-field cap, used only when dropping items was not enough
+_SHOW_BIG_FIELD_CAP = 16_000             # task.body / worker_context cap in the same last resort
+
+
+def _show_tail_args(args: dict) -> dict[str, Optional[int]]:
+    """``comments_last`` / ``events_last`` / ``runs_last``: newest N of each list (None = default)."""
+    tails: dict[str, Optional[int]] = {}
+    for section in _SHOW_SECTIONS:
+        name = f"{section}_last"
+        raw = args.get(name)
+        if raw is None:
+            tails[section] = None
+            continue
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            raise _Reject(f"{name} must be an integer") from None
+        _check(0 <= n <= KANBAN_SHOW_TAIL_MAX, f"{name} must be between 0 and {KANBAN_SHOW_TAIL_MAX}")
+        tails[section] = n
+    return tails
+
+
+def _show_cap_str(value: Any, cap: int) -> Any:
+    if isinstance(value, str) and len(value) > cap:
+        return value[:cap] + f"… [truncated, {len(value) - cap} chars omitted]"
+    return value
+
+
+def _show_cap_obj(value: Any, cap: int) -> Any:
+    """Type-preserving cap for a dict payload/metadata: oversized ones collapse to one marker key."""
+    if not isinstance(value, dict):
+        return _show_cap_str(value, cap)
+    text = json.dumps(value, ensure_ascii=False)
+    return value if len(text) <= cap else {"_truncated_json": _show_cap_str(text, cap)}
+
+
+def _show_trim_fields(payload: dict) -> None:
+    for c in payload["comments"]:
+        c["body"] = _show_cap_str(c.get("body"), _SHOW_FIELD_CAP)
+    for e in payload["events"]:
+        e["payload"] = _show_cap_obj(e.get("payload"), _SHOW_FIELD_CAP)
+    for r in payload["runs"]:
+        for key in ("summary", "error"):
+            r[key] = _show_cap_str(r.get(key), _SHOW_FIELD_CAP)
+        r["metadata"] = _show_cap_obj(r.get("metadata"), _SHOW_FIELD_CAP)
+    if isinstance(payload.get("task"), dict):
+        payload["task"]["body"] = _show_cap_str(payload["task"].get("body"), _SHOW_BIG_FIELD_CAP)
+    payload["worker_context"] = _show_cap_str(payload.get("worker_context"), _SHOW_BIG_FIELD_CAP)
+
+
+def _latest_block(events: list[dict]) -> Optional[dict]:
+    """The newest ``blocked`` event, kept even when the events tail no longer reaches it."""
+    for e in reversed(events):
+        if e.get("kind") == "blocked":
+            p = e.get("payload")
+            p = p if isinstance(p, dict) else {}
+            return {"reason": p.get("reason"), "kind": p.get("kind"),
+                    "created_at": e.get("created_at"), "run_id": e.get("run_id")}
+    return None
+
+
+def _bounded_show_payload(base: dict, *, comments: list, events: list, runs: list,
+                          tails: dict[str, Optional[int]],
+                          budget: int = KANBAN_SHOW_SELF_BOUND_CHARS) -> dict:
+    """Assemble the kanban_show result: newest-N tails (chronological order kept), then drop the
+    oldest items of the largest section (sections the caller did not size first) until the JSON
+    fits ``budget``; per-field caps are the last resort."""
+    full = {"comments": comments, "events": events, "runs": runs}
+    defaults = {"comments": None, "events": KANBAN_SHOW_EVENTS_DEFAULT, "runs": None}
+    kept: dict[str, list] = {}
+    for section in _SHOW_SECTIONS:
+        n = tails.get(section)
+        n = defaults[section] if n is None else n
+        items = full[section]
+        kept[section] = items if n is None or len(items) <= n else (items[len(items) - n:] if n else [])
+    worker_context = base.pop("worker_context", None)
+    payload = {**base, **kept, "worker_context": worker_context, "latest_block": _latest_block(events)}
+    payload["omitted"] = {s: len(full[s]) - len(kept[s]) for s in _SHOW_SECTIONS}
+
+    def size() -> int:
+        return len(json.dumps(payload))
+
+    fields_trimmed = False
+    while (over := size() - budget) > 0:
+        candidates = [s for s in _SHOW_SECTIONS if len(payload[s]) > _SHOW_MIN_KEEP[s]]
+        unsized = [s for s in candidates if tails.get(s) is None]
+        pool = unsized or candidates
+        if pool:
+            section = max(pool, key=lambda s: len(json.dumps(payload[s])))
+            items = payload[section]
+            spare = len(items) - _SHOW_MIN_KEEP[section]
+            drop, freed = 0, 0
+            while drop < spare and freed < over:
+                freed += len(json.dumps(items[drop])) + 2
+                drop += 1
+            payload[section] = items[drop:]
+            payload["omitted"][section] += drop
+            continue
+        if fields_trimmed:
+            break  # still over: the tool-result persistence layer takes it from here
+        _show_trim_fields(payload)
+        fields_trimmed = True
+    if fields_trimmed:
+        payload["fields_trimmed"] = True
+    if any(payload["omitted"].values()) or fields_trimmed:
+        payload["hint"] = (
+            "Newest items kept; 'omitted' counts the older ones not shown"
+            + (" and long fields were cut" if fields_trimmed else "")
+            + ". To see more of one list, raise its comments_last / events_last / runs_last "
+            "and set the others lower (e.g. events_last=0, runs_last=0).")
+    return payload
 
 
 @_kanban_handler("kanban_list")

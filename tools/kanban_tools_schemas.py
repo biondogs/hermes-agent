@@ -53,13 +53,25 @@ KANBAN_SHOW_SCHEMA = _schema(
         "Read a task's full state: body, assignee, parent handoffs, attempts, comments. "
         "It also carries the title and recent events. Use this to (re)orient yourself before "
         "starting work, especially on retries. The response includes a "
-        "pre-formatted ``worker_context`` string suitable for inclusion "
-        "verbatim in your reasoning. Outside a dispatcher-spawned worker "
+        "pre-formatted ``worker_context`` string (header, attachments, prior attempts, "
+        "parent handoffs, role history) suitable for inclusion verbatim in your reasoning; "
+        "the body and comments are not repeated in it, read ``task.body`` and ``comments``. "
+        "Lists hold the NEWEST items in chronological order and the result keeps itself "
+        "under ~90K characters: ``omitted`` counts the older comments / events / runs not "
+        "shown, ``latest_block`` holds the newest block reason even when the events list no "
+        "longer reaches it, and a ``hint`` appears when anything was left out. Outside a "
+        "dispatcher-spawned worker "
         "there is no default task: a bare call returns a pointer to "
         "``kanban_list`` instead of task state."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+        "comments_last": _prop(
+            "integer",
+            "Return only the newest N comments (0-500). Default: all that fit. To read more of "
+            "one list, raise its *_last and set the others lower (e.g. events_last=0)."),
+        "events_last": _prop("integer", "Return only the newest N events (0-500). Default: 50."),
+        "runs_last": _prop("integer", "Return only the newest N runs (0-500). Default: all that fit."),
     },
     [],
 )

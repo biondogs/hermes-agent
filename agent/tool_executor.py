@@ -378,6 +378,19 @@ def _tool_search_scoped_names(agent) -> frozenset:
         return frozenset()
 
 
+def _seat_tool_names(agent) -> frozenset | None:
+    """Tool names this session can call, for spill-recovery wording (LOCAL HOTFIX t_1007be24).
+    ``None`` (unknown: no real name set on the agent) keeps the historical read_file /
+    execute_code wording. Deferred tools reachable through ``tool_search`` count as callable."""
+    names = getattr(agent, "valid_tool_names", None)
+    if not isinstance(names, (set, frozenset, list, tuple)) or not names:
+        return None
+    names = frozenset(names)
+    if {"read_file", "execute_code"} <= names or "tool_search" not in names:
+        return names
+    return names | _tool_search_scoped_names(agent)
+
+
 def _canonical_tool_name(function_name: str) -> str:
     """Map legacy tool-name aliases BEFORE agent-loop dispatch."""
     from model_tools import _LEGACY_TOOL_ALIASES as _lta
@@ -1139,6 +1152,7 @@ def _commit_tool_result(
     if _is_multimodal_tool_result(persisted_result):
         persisted_result = _persist_multimodal_text_parts(
             persisted_result, function_name, tool_call_id, get_active_env(effective_task_id), budget,
+            available_tools=_seat_tool_names(agent),
         )
     else:
         persisted_result = maybe_persist_tool_result(
@@ -1147,6 +1161,7 @@ def _commit_tool_result(
             tool_use_id=tool_call_id,
             env=get_active_env(effective_task_id),
             config=budget,
+            available_tools=_seat_tool_names(agent),
         )
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
@@ -1196,7 +1211,8 @@ def _commit_tool_result(
     return persisted_result, function_result, tool_message.get("_tool_output_risk")
 
 
-def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig) -> dict:
+def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig,
+                                   available_tools=None) -> dict:
     """Spill oversized TEXT parts of a multimodal envelope through the same persistence policy as
     string results (#95429). A ``browser_exec`` call that captured a screenshot bakes its full
     stdout into the envelope's text part, which used to bypass ``maybe_persist_tool_result``
@@ -1210,7 +1226,7 @@ def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: s
             # One spill file per part: a second oversized part under the same id would overwrite the first's file.
             part_id = tool_call_id if not spilled else f"{tool_call_id}_part{spilled}"
             replaced = maybe_persist_tool_result(content=text, tool_name=tool_name, tool_use_id=part_id,
-                                                 env=env, config=budget)
+                                                 env=env, config=budget, available_tools=available_tools)
             if replaced != text:
                 part = {**part, "text": replaced}
                 first_replacement = first_replacement or replaced
@@ -1234,7 +1250,8 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
         return
     batch = messages[-num_tools:]
     contents_before = [message.get("content") for message in batch]
-    enforce_turn_budget(batch, env=get_active_env(effective_task_id), config=budget)
+    enforce_turn_budget(batch, env=get_active_env(effective_task_id), config=budget,
+                        available_tools=_seat_tool_names(agent))
     plugin_live_notes.keep_after_turn_budget(agent, batch)
     sync_rewritten_tool_rows(agent, batch, contents_before)
     record_tool_batch(agent, batch, contents_before)

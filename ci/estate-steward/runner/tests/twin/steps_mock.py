@@ -30,7 +30,8 @@ LOG_PATH = ""
 
 
 def log(line):
-    stamp = time.strftime("%H:%M:%S", time.gmtime())
+    now = time.time()
+    stamp = time.strftime("%H:%M:%S", time.gmtime(now)) + ".%03d" % int(now % 1 * 1000)
     with open(LOG_PATH, "a") as fh:
         fh.write("%s %s\n" % (stamp, line))
 
@@ -146,17 +147,35 @@ class H(BaseHTTPRequestHandler):
             return
         messages = req.get("messages", [])
         mine = H.n
-        log("request n=%d received" % mine)          # before any hold: arrival time
+        offered = [(t.get("function") or {}).get("name") for t in req.get("tools") or []
+                   if isinstance(t, dict)]
+        # what kind of request it is: how many tool results it carries (a tool call
+        # that was executed shows as one more), and whether tools are offered at all
+        # (a side request of Hermes, a title or a summary, offers none)
+        log("request n=%d (%d messages, %d tool results, %d tools offered) received"
+            % (mine, len(messages), sum(1 for m in messages if m.get("role") == "tool"),
+               len(offered)))               # before any hold: arrival time
         decision = plan(messages)
+        if decision[0] == "tool" and not offered:
+            decision = ("final", "RIG-SIDE-REQUEST (no tools offered)")
         if decision[0] == "tool":
             _, name, args, idx = decision
-            log("call step=%d tool=%s (answer to request n=%d)" % (idx, name, mine))
+            via = ""
+            if name not in offered and "tool_call" in offered:
+                # This Hermes loads plugin tools on demand: they are not in the tool
+                # list and are invoked through its `tool_call` tool.
+                name, args, via = "tool_call", {"calls": [{"name": name, "arguments": args}]}, \
+                    " via tool_call"
+                log("call step=%d tool=%s%s (answer to request n=%d)"
+                    % (idx, decision[1], via, mine))
+            else:
+                log("call step=%d tool=%s (answer to request n=%d)" % (idx, name, mine))
             msg = {"role": "assistant", "content": None, "tool_calls": [{
                 "id": "call_rig_%d" % H.n, "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
         else:
-            log("final after %d requests" % H.n)
+            log("final after %d requests (answer to request n=%d)" % (H.n, mine))
             msg = {"role": "assistant", "content": decision[1]}
             finish = "stop"
         completion_id = "chatcmpl-rig-%d" % (int(time.time() * 1000) + H.n)

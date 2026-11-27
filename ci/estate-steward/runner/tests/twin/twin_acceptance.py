@@ -712,11 +712,11 @@ def t4_hung_real_run():
         if rec.get("outcome") == "killed-at-limit" and not still \
                 and set(before) <= set(rec.get("daemon_stopped") or []) \
                 and rec.get("daemon_left") == [] and status.get("lock_active") is False \
-                and r.returncode == 0:
+                and r.returncode == (1 if rec.get("daemon_unreadable") else 0):
             ok("T4a hung real run stopped at its limit: client killed and the steward "
                "home's gateway daemon (pid %s) gone before the launcher returned and "
-               "released the lock (%.1fs for a 15s limit)"
-               % (",".join(str(p) for p in before), elapsed))
+               "released the lock (%.1fs for a 15s limit)%s"
+               % (",".join(str(p) for p in before), elapsed, other_accounts_note(rec)))
         else:
             bad("T4a", "rc=%s rec=%s still=%s status=%s" % (r.returncode, rec, still, status))
 
@@ -728,15 +728,18 @@ def t4_hung_real_run():
         for l in hung:
             print("    mock: " + l, flush=True)
         new_requests = [l for l in after if " request n=" in l and l.endswith(" received")]
-        later_steps = [l for l in hung if "call step=2" in l or "call step=3" in l
-                       or "final after" in l]
+        later_steps = [l for l in hung if "call step=2" in l or "call step=3" in l]
+        # this Hermes sends one request without tools when a turn is cut short (a
+        # side request, not a turn of the run: it can call no tool)
+        side = [l for l in hung if " 0 tools offered) received" in l]
         guard_new = read_lines(guard_log)[guard_before:]
         if not new_requests and not later_steps and not guard_new:
-            ok("T4b nothing from that run after the limit, watched for 60 s: 0 model "
-               "requests received, 0 tool calls (steps 2 and 3 never asked for), 0 guard "
-               "lines; the %d line(s) the mock wrote after it are its own late answer to "
-               "the request it was holding since before the limit, which nobody read"
-               % len(after))
+            ok("T4b nothing from that run after the launcher returned, watched for 60 s: "
+               "0 model requests received, 0 tool calls (steps 2 and 3 never asked for), "
+               "0 guard lines; the %d line(s) the mock wrote after it are its own late "
+               "answer to the request it was holding since before the limit, which "
+               "nobody read; while the daemon was being stopped the model saw %d "
+               "request(s) that offered no tools" % (len(after), len(side)))
         else:
             bad("T4b", "requests=%s later_steps=%s guard=%s" % (new_requests, later_steps,
                                                                 guard_new))
@@ -763,6 +766,14 @@ def t4_hung_real_run():
             d.wait()
         stop_mock(mock)
         kill_stale_gateways()
+
+
+def other_accounts_note(rec):
+    if not rec.get("daemon_unreadable"):
+        return ""
+    return ("; exit 1 because gateway process(es) of another account were up in the "
+            "shared twin (pids %s): not inspected, not signalled, named in the record"
+            % ",".join(str(p) for p in rec["daemon_unreadable"]))
 
 
 def home_clients():
@@ -838,7 +849,7 @@ def t11_client_killed_from_outside():
         time.sleep(1.2)                            # so that a fresh heartbeat differs
         t_kill = time.time()
         os.kill(client, 9)
-        at_kill = time.strftime("%H:%M:%S", time.gmtime())
+        at_kill = time.strftime("%H:%M:%S", time.gmtime(t_kill)) + ".%03d" % int(t_kill % 1 * 1000)
         print("  T11 %s the model is holding turn 2; client killed from outside (SIGKILL): %s"
               % (at_kill, clients[client]), flush=True)
         # a second launcher at once, while the first is still dealing with the run
@@ -855,7 +866,8 @@ def t11_client_killed_from_outside():
         except subprocess.TimeoutExpired:
             pass
         elapsed = time.time() - t_kill
-        at_return = time.strftime("%H:%M:%S", time.gmtime())
+        at_return = time.strftime("%H:%M:%S", time.gmtime()) + ".%03d" % int(time.time() % 1 * 1000)
+        n_at_return = len(read_lines(mock_log))
         still = [p for p in before if p in home_gateways()]
         with open(out_path) as fh:
             first_text = fh.read().strip()
@@ -868,14 +880,16 @@ def t11_client_killed_from_outside():
         print("  T11 second launcher, started right after the kill, said: %r (rc=%s); "
               "old daemon alive when it returned: %s"
               % (second_text[-160:], second.returncode, second_alive or "no"), flush=True)
-        if first.returncode == 0 and rec.get("outcome") == "failed" and rec.get("exit") == -9 \
+        if first.returncode == (1 if rec.get("daemon_unreadable") else 0) \
+                and rec.get("outcome") == "failed" and rec.get("exit") == -9 \
                 and not still and set(before) <= set(rec.get("daemon_stopped") or []) \
                 and rec.get("daemon_left") == [] and status.get("lock_active") is False \
                 and status.get("stop_pending") is False:
             ok("T11a client killed from outside: run recorded failed (exit -9) and the "
                "steward home's gateway daemon (pid %s) stopped before the launcher "
                "returned and released the lock (%.1fs after the kill, far from the 200s "
-               "limit)" % (",".join(str(p) for p in before), elapsed))
+               "limit)%s" % (",".join(str(p) for p in before), elapsed,
+                             other_accounts_note(rec)))
         else:
             bad("T11a", "rc=%s rec=%s still=%s status=%s" % (first.returncode, rec, still,
                                                            status))
@@ -887,25 +901,38 @@ def t11_client_killed_from_outside():
             bad("T11b", "the second launcher did not find the lock held: %r" % second_text[-300:])
 
         time.sleep(60)                         # well past the model's 40 s hold
-        hung = read_lines(mock_log)[mock_before:]
-        after = read_lines(mock_log)[n_at_kill:]
-        print("  T11 model-side log of that run and the 60 s after the launcher returned "
-              "at %s:" % at_return, flush=True)
+        log_now = read_lines(mock_log)
+        hung = log_now[mock_before:]
+        between = log_now[n_at_kill:n_at_return]       # kill -> the launcher's return
+        after = log_now[n_at_return:]                  # the lock is free from here on
+        print("  T11 model-side log of that run (kill at %s, launcher returned at %s) and "
+              "the 60 s after:" % (at_kill, at_return), flush=True)
         for l in hung:
             print("    mock: " + l, flush=True)
-        new_requests = [l for l in after if " request n=" in l and l.endswith(" received")]
-        later_steps = [l for l in hung if "call step=2" in l or "call step=3" in l
-                       or "final after" in l]
+
+        def requests(lines):
+            return [l for l in lines if " request n=" in l and l.endswith(" received")]
+        # a tool call of that run that was executed would come back as a request
+        # carrying one more tool result than the held one, or as a guard line
+        held_results = [int(l.split(" messages, ")[1].split(" ")[0])
+                        for l in requests(log_now[mock_before:n_at_kill])][-1:]
+        executed = [l for l in requests(between + after)
+                    if held_results and int(l.split(" messages, ")[1].split(" ")[0])
+                    > held_results[0]]
+        later_steps = [l for l in hung if "call step=2" in l or "call step=3" in l]
         guard_new = read_lines(guard_log)[guard_before:]
-        if not new_requests and not later_steps and not guard_new:
-            ok("T11c nothing from that run after the kill, watched for 60 s: 0 model "
-               "requests received, 0 tool calls (steps 2 and 3 never asked for), 0 guard "
-               "lines; the %d line(s) the mock wrote after it are its own late answer to "
-               "the request it was holding since before the kill, which nobody read"
-               % len(after))
+        if not requests(after) and not later_steps and not guard_new and not executed:
+            ok("T11c nothing from that run once the launcher had returned, watched for "
+               "60 s: 0 model requests received, 0 guard lines; no tool call after the "
+               "kill (steps 2 and 3 never asked for, no request carrying a further tool "
+               "result); between the kill and the launcher's return %.1fs later the "
+               "model saw %d request(s)%s; the mock's own late answer to the request it "
+               "was holding since before the kill was read by nobody"
+               % (elapsed, len(requests(between)),
+                  (": " + " | ".join(requests(between))) if requests(between) else ""))
         else:
-            bad("T11c", "requests=%s later_steps=%s guard=%s" % (new_requests, later_steps,
-                                                                 guard_new))
+            bad("T11c", "after_return=%s between=%s later_steps=%s guard=%s executed=%s"
+                % (requests(after), requests(between), later_steps, guard_new, executed))
         hb_after = (read_lines(hb_path) or ["0"])[0]
         new_jobs = sorted(set(glob.glob(os.path.join(jobs, "*"))) - jobs_before)
         exits = []

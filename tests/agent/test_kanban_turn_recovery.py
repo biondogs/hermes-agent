@@ -604,7 +604,7 @@ def test_worker_client_reports_the_owner_exit_and_reply(owner_worker, monkeypatc
             return {"session_id": "s1", "receipt": {"status": "terminal", "admission_id": "a1"}}
 
     @asynccontextmanager
-    async def _connect():
+    async def _connect(*_, **__):
         yield _Owner()
 
     monkeypatch.setattr(gateway_client, "connect_gateway", _connect)

@@ -131,6 +131,31 @@ class StepRig(unittest.TestCase):
         self.assertEqual(self.tags(), [(COLLECTOR, False), (COLLECTOR, True)])
         self.assertNotIn("ahead", self.st["collector"])
 
+    def test_collector_incident_is_not_cleared_on_an_unusable_file_when_the_limit_is_raised(self):
+        self.write("steward", T0)
+        self.write("collector", T0)
+        self.step(T0 + 10)
+        self.step(T0 + 300)
+        self.assertEqual(self.tags(), [(COLLECTOR, False)])
+        os.remove(os.path.join(self.rig.control, "heartbeat-collector"))
+        self.cfg["collector_silent_s"] = 10000                 # the silence is now under the limit
+        self.write("steward", T0 + 320)
+        summary, _ = self.step(T0 + 320)
+        self.assertEqual(self.tags(), [(COLLECTOR, False)], summary)
+        self.assertIn("collector SILENT", summary)
+        self.write("collector", T0 + 330)                      # usable, and under the limit
+        self.step(T0 + 335)
+        self.assertEqual(self.tags(), [(COLLECTOR, False), (COLLECTOR, True)])
+
+    def test_an_incident_recorded_without_a_last_good_heartbeat_counts_from_its_start(self):
+        """A state file written before the last good heartbeat was kept."""
+        self.write("steward", T0 + 400)
+        self.st["collector"] = {"down": True, "since": float(T0), "alerted_at": T0 + 300.0}
+        summary, _ = self.step(T0 + 400)                       # no collector file
+        self.assertEqual(self.calls, [])
+        self.assertIn("collector SILENT", summary)
+        self.assertIn("for 6 min", summary)                    # from T0, not from this read
+
     def test_a_file_never_usable_still_counts_from_first_sight(self):
         self.write("steward", T0)
         self.step(T0)                                          # no collector file at all
@@ -210,6 +235,31 @@ class StepRig(unittest.TestCase):
         self.assertEqual([c.split()[0] for c in self.rig.direct_calls()], ["on"])
         self.assertIn("steward DOWN", summary)
 
+    def test_direct_mode_off_is_not_retried_while_the_file_is_unusable(self):
+        self.cfg["direct_off_cmd"] = self.rig.direct_cmds(fail=True)["direct_off_cmd"]
+        self.write("collector", T0)
+        self.write("steward", T0)
+        self.step(T0 + 10)
+        down_at = T0 - 600 + 2 * HOUR + 1200
+        self.write("collector", down_at)
+        self.step(down_at)
+        back = down_at + 60
+        self.write("steward", back)
+        self.write("collector", back)
+        self.step(back + 5)                                    # cleared; the off command failed
+        self.assertEqual(self.tags(), [(STEWARD, False), (STEWARD, True)])
+        self.assertTrue(self.st["steward"].get("direct_off_pending"))
+        self.assertEqual([c.split()[0] for c in self.rig.direct_calls()], ["on", "off"])
+        os.remove(os.path.join(self.rig.control, "heartbeat-steward"))
+        self.write("collector", back + 400)
+        self.step(back + 400)
+        self.assertEqual([c.split()[0] for c in self.rig.direct_calls()], ["on", "off"])
+        self.write("steward", back + 450)
+        self.write("collector", back + 460)
+        self.step(back + 460)                                  # usable again: retried
+        self.assertEqual([c.split()[0] for c in self.rig.direct_calls()], ["on", "off", "off"])
+        self.assertEqual(len(self.calls), 2)
+
     # ---- item 3
     def test_direct_command_gets_the_estate_home_that_was_read_not_the_environments(self):
         probe = os.path.join(self.rig.home, "env.txt")
@@ -269,7 +319,7 @@ class Caps(unittest.TestCase):
 
     def test_the_direct_command_is_stopped_at_the_cap(self):
         self.rig.set_config({"direct_cmd_timeout_s": 5000, "direct_on_cmd": [
-            sys.executable, "-c", "import time; time.sleep(600)"]})
+            sys.executable, "-c", "import time; time.sleep(40)"]})
         cfg = self.m.oc_config()
         self.m.OC_CAPS = dict(self.m.OC_CAPS)
         cfg["direct_cmd_timeout_s"] = 5000                      # even past oc_config

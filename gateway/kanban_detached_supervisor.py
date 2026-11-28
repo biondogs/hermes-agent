@@ -114,6 +114,7 @@ def adopt_detached_kanban_workers(authority):
                 _reattach_worker(serving, str(sock_path), scope, pid, birth)
                 # S-19c: re-arm serving authority epoch for adopted admission
                 _rearm_authority_epoch(serving, scope)
+                _rearm_worker_execution_db(serving, scope)
                 # Also replay admission into session authority so prompt.receipt resolves
                 _replay_admission_for_scope(serving, scope)
                 adopted += 1
@@ -135,6 +136,58 @@ def _rearm_authority_epoch(authority, scope):
                 logger.info("Kanban adopt: re-armed authority epoch to %s for scope %s", new_epoch, scope.get('execution_id'))
     except Exception:
         pass
+
+def _rearm_worker_execution_db(authority, scope):
+    """DB-re-arm worker_executions.owner_epoch (and linked session_admissions.owner_epoch) to authority.epoch.
+
+    Anchored AFTER S-19c _rearm_authority_epoch so authority.epoch equals the worker's
+    re-armed scope epoch (journal epoch 3 in drilled wedge), not the successor boot epoch.
+    Fixes the stale_epoch wedge where state.db kept owner_epoch=1 vs runtime_epoch=3.
+    """
+    try:
+        execution_id = scope.get("execution_id")
+        if not execution_id:
+            return
+        epoch = getattr(authority, "epoch", None)
+        if not isinstance(epoch, int):
+            return
+        db = getattr(authority, "db", None)
+        if db is None:
+            return
+
+        def _write(conn):
+            row = conn.execute(
+                "SELECT owner_epoch, status FROM worker_executions WHERE execution_id=?",
+                (execution_id,),
+            ).fetchone()
+            if row is None:
+                return
+            old_epoch = row["owner_epoch"]
+            if old_epoch == epoch and row["status"] == "running":
+                return
+            conn.execute(
+                "UPDATE worker_executions SET owner_epoch=?, status='running' WHERE execution_id=?",
+                (epoch, execution_id),
+            )
+            # Also re-arm linked admission(s) so future session_admissions checks pass.
+            try:
+                gen = scope.get("generation")
+                sid = scope.get("session_id")
+                if isinstance(gen, int) and sid:
+                    conn.execute(
+                        "UPDATE session_admissions SET owner_epoch=?, status='started' "
+                        "WHERE generation=? AND owner_epoch=? AND status IN ('started','unknown') "
+                        "AND (target_session_id=? OR EXISTS (SELECT 1 FROM json_each(lineage_json) WHERE value=?))",
+                        (epoch, gen, old_epoch, sid, sid),
+                    )
+            except Exception:
+                pass
+
+        db._execute_write(_write)
+        logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
+    except Exception:
+        logger.debug("DB re-arm failed for %s", scope.get("execution_id"), exc_info=True)
+
 
 def _replay_admission_for_scope(authority, scope):
     """Ensure the prior kanban admission is visible to prompt.receipt in the new epoch.

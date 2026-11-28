@@ -22,6 +22,16 @@ from typing import Optional
 # ``OWNER_WAIT_S`` is the longest the owner may stay silent between answers before the worker
 # gives up (the first ``kanban.run`` answer has its own wait, ``admission_answer_budget``).
 OWNER_WAIT_S = 180.0
+_TRANSIENT_OWNER_STATES = frozenset({'draining', 'starting'})
+# In-band owner refusals that leave the attempt intact: a draining owner admits nothing new, and a
+# retired authority's successor holds the admission the next connection reads.
+_TRANSIENT_RPC_REASONS = frozenset({'runtime_draining', 'runtime_retired'})
+# Control-socket answers a restarting owner gives (an ``inaccessible`` owner's reason, from
+# discovery or the ticket fetch): a reset or half-written answer, or a replaced owner refusing a
+# stale instance. Unsafe nodes or peers, a refused authorization, a bad pointer or a failed start
+# stay final.
+_RESTART_CONTROL_REASONS = frozenset({'invalid_control_peer', 'incomplete_control_response',
+                                      'invalid_control_response', 'runtime_exited'})
 # Past the board lock wait: the owner's session setup and receipt before and after the write.
 ADMISSION_ANSWER_MARGIN_S = 60.0
 
@@ -66,7 +76,7 @@ async def run(params, board_db):
             # waits for the NEXT owner, and a worker polling its receipt inside the wait keeps the
             # turn it waits on alive, holding `hermes update` until restart_after_turn_timeout.
             with outside_restart_wait():
-                async with connect_gateway() as client:
+                async with connect_gateway(ensure=False) as client:
                     # kanban.run subscribes this socket to the card's session, but only receipts
                     # matter here: discard the turn's events, or they fill the client's bounded
                     # queue and its reader stops, with the next receipt behind it.
@@ -110,8 +120,9 @@ def _restartable(exc):
     if isinstance(exc, GatewayUnavailableError):
         # runtime_exited: a restarting owner's replacement lost the start race ("A gateway is already
         # running"); the next dial reaches the winner, so the worker waits out OWNER_WAIT_S, not exits.
+        # The real discovery carries state "inaccessible" (gateway_runtime.py:448 -> gateway_client.py:353).
         return (exc.state in _TRANSIENT_OWNER_STATES or exc.reason_code in _RESTART_CONTROL_REASONS
-                or (exc.state == 'runtime_exited' and exc.reason_code == 'runtime_exited'))
+                or (exc.state == 'inaccessible' and exc.reason_code == 'runtime_exited'))
     return True
 
 

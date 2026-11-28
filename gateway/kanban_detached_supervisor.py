@@ -331,16 +331,21 @@ def _pid_alive(pid, birth):
         if birth is not None and birth != "":
             try:
                 wb = _wb(proc)
-                # scope.json birth may be float epoch vs monotonic ticks with rounding
-                if isinstance(birth, (int, float)) or (isinstance(birth, str) and birth.replace('.','',1).isdigit()):
-                    if abs(float(birth) - float(wb)) > 1.0:
+                # scope.json birth vs live worker_birth: monotonic ticks; allow btime/NTP skew
+                if isinstance(birth, (int, float)) or (isinstance(birth, str) and birth.replace('.','',1).lstrip('-').isdigit()):
+                    diff = abs(float(birth) - float(wb))
+                    if diff > 5.0:
+                        logger.info("Kanban adopt: pid_not_alive birth_mismatch pid=%s diff=%.3f birth=%s wb=%s", pid, diff, birth, wb)
                         return False
-                elif birth != wb:
+                elif str(birth) != str(wb):
+                    logger.info("Kanban adopt: pid_not_alive birth_str_mismatch pid=%s birth=%r wb=%r", pid, birth, wb)
                     return False
-            except Exception:
+            except Exception as exc:
+                logger.info("Kanban adopt: pid_not_alive birth_check_exc pid=%s err=%r", pid, exc)
                 return False
         return True
-    except Exception:
+    except Exception as exc:
+        logger.info("Kanban adopt: pid_not_alive proc_exc pid=%s err=%r", pid, exc)
         return False
 
 def _reattach_worker(authority, sock_path, scope, pid, birth):

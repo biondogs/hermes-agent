@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# drill-restart --path forced|stop-start|usr1|crash [--run <name>]
+set -euo pipefail
+PATH_MODE=""
+RUN_NAME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --path) PATH_MODE="$2"; shift 2 ;;
+    --run) RUN_NAME="$2"; shift 2 ;;
+    *) echo "drill-restart: unknown arg $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$PATH_MODE" ] || { echo "drill-restart --path forced|stop-start|usr1|crash required" >&2; exit 2; }
+CONTAINER="hermes-estate-twin-drill"
+
+# Find latest run if not specified
+if [ -z "$RUN_NAME" ]; then
+  RUN_NAME=$(docker exec "$CONTAINER" bash -c "ls -t /var/lib/drill/ 2>/dev/null | head -1" 2>/dev/null || echo "")
+fi
+[ -n "$RUN_NAME" ] || { echo "drill-restart: no run found" >&2; exit 2; }
+RUN_DIR="/var/lib/drill/$RUN_NAME"
+echo "drill-restart: path=$PATH_MODE run=$RUN_NAME dir=$RUN_DIR"
+
+RESTART_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+docker exec -u hermes "$CONTAINER" bash -c "
+  export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+  export HERMES_HOME=$RUN_DIR/home
+  echo \"restart path: $PATH_MODE\"
+  # Record gateway PID before
+  systemctl --user show hermes-gateway -p MainPID 2>&1 | head -5 || true
+  cat /proc/\$(systemctl --user show hermes-gateway -p MainPID --value 2>/dev/null || echo 1)/cgroup 2>/dev/null | head -5 || true
+  case \"$PATH_MODE\" in
+    forced)
+      systemctl --user restart hermes-gateway 2>&1 || echo restart-forced-attempted
+      ;;
+    stop-start)
+      systemctl --user stop hermes-gateway 2>&1 || true
+      sleep 1
+      systemctl --user start hermes-gateway 2>&1 || true
+      ;;
+    usr1)
+      kill -USR1 \$(systemctl --user show hermes-gateway -p MainPID --value 2>/dev/null || echo 1) 2>&1 || systemctl --user reload hermes-gateway 2>&1 || true
+      ;;
+    crash)
+      kill -9 \$(systemctl --user show hermes-gateway -p MainPID --value 2>/dev/null || echo 1) 2>&1 || true
+      ;;
+  esac
+  sleep 2
+  systemctl --user is-active hermes-gateway 2>&1 | head -5 || true
+  systemctl --user show hermes-gateway -p MainPID 2>&1 | head -5 || true
+  echo restart-inner-done
+" 2>&1
+
+RESTART_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+docker exec "$CONTAINER" bash -c "echo '$RESTART_START' > $RUN_DIR/RESTART_START; echo '$RESTART_END' > $RUN_DIR/RESTART_END; echo '$PATH_MODE' > $RUN_DIR/RESTART_PATH; echo \$RESTART_START; echo \$RESTART_END" 2>&1 || true
+echo "drill-restart done: $PATH_MODE $RESTART_START -> $RESTART_END"

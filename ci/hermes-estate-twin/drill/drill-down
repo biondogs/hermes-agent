@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# drill-down <run> — stop throwaway units and remove run dir; container stays up
+set -euo pipefail
+RUN_NAME="${1:-}"
+if [ -z "$RUN_NAME" ]; then
+  echo "Usage: drill-down <run-name>" >&2
+  echo "Available runs:" >&2
+  docker exec hermes-estate-twin-drill ls /var/lib/drill/ 2>&1 || echo "no runs"
+  exit 2
+fi
+RUN_DIR="/var/lib/drill/$RUN_NAME"
+CONTAINER="hermes-estate-twin-drill"
+echo "drill-down: $RUN_DIR"
+
+docker exec -u hermes "$CONTAINER" bash -c "
+  export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+  systemctl --user stop hermes-gateway 2>&1 || true
+  echo stopped
+" 2>&1 | head -10
+
+docker exec "$CONTAINER" bash -c "rm -rf $RUN_DIR && echo removed || echo remove-failed" 2>&1
+echo "drill-down done: $RUN_NAME removed, container stays up"

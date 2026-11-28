@@ -1,0 +1,34 @@
+services:
+  drill:
+    build:
+      context: ../../..
+      dockerfile: ci/hermes-estate-twin/drill/Dockerfile.drill
+    image: hermes-estate-twin-drill:latest
+    container_name: hermes-estate-twin-drill
+    hostname: hermes-estate-twin-drill
+    entrypoint: /usr/local/bin/entrypoint-linger.sh
+    stop_signal: SIGRTMIN+3
+    cgroup: private
+    tmpfs:
+      - /run
+      - /run/lock
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    networks:
+      twin-internal:
+        aliases: [drill]
+    volumes:
+      - ../twin-root/hermes-agent:/opt/twin/hermes-agent:ro
+      - ../twin-root/hermes-home:/opt/twin/hermes-home:ro
+      - ../twin-root/hermes-estate:/opt/twin/hermes-estate:ro
+      - ../twin-root/snapshots:/opt/twin/snapshots:ro
+    mem_limit: 2g
+    cpus: 2.0
+    restart: "no"
+
+networks:
+  twin-internal:
+    name: hermes-estate-twin-internal
+    external: true

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# self-test v2 — honest cgroup kill proof
+# (a) insider child inside SUT cgroup DIES on forced restart (real KillMode=mixed)
+# (b) detached scope sibling SURVIVES same restart
+set -euo pipefail
+CONTAINER="hermes-estate-twin-drill"
+RUNTIME_DIR="/run/user/1001"
+SUT="drill-sut"
+
+docker exec -u root "$CONTAINER" python3 -c "import os; os.chmod('/dev/null', 0o666)" 2>/dev/null || true
+
+# Install SUT: bash script that forks insider child inheriting cgroup
+docker exec -u hermes "$CONTAINER" bash -c "
+export XDG_RUNTIME_DIR=$RUNTIME_DIR
+cat > /tmp/sut-run.sh <<'EOS'
+#!/bin/bash
+sleep 600 &
+wait
+EOS
+chmod +x /tmp/sut-run.sh
+cat > ~/.config/systemd/user/$SUT.service <<'UNITEOF'
+[Unit]
+Description=Drill SUT honest
+[Service]
+Type=simple
+ExecStart=/tmp/sut-run.sh
+KillMode=mixed
+TimeoutStopSec=10
+Restart=always
+RestartSec=1
+UNITEOF
+systemctl --user daemon-reload 2>&1 | head -2
+systemctl --user restart $SUT 2>&1 | head -2
+sleep 1
+systemctl --user is-active $SUT 2>&1
+" 2>&1 | tail -10
+
+SUT_PID=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user show $SUT -p MainPID --value 2>/dev/null" 2>&1 | tr -d '[:space:]')
+sleep 0.5
+SUT_CG=$(docker exec "$CONTAINER" cat /proc/$SUT_PID/cgroup 2>&1 | head -1)
+echo "SUT PID=$SUT_PID cgroup=$SUT_CG"
+INSIDER_PID=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; ps -o pid=,ppid= | awk '\$2==$SUT_PID{print \$1}' | head -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]')
+INSIDER_CG=$(docker exec "$CONTAINER" cat /proc/$INSIDER_PID/cgroup 2>&1 | head -1)
+echo "INSIDER PID=$INSIDER_PID cgroup=$INSIDER_CG alive=$(docker exec "$CONTAINER" bash -c "kill -0 $INSIDER_PID 2>&1 && echo yes || echo no" 2>&1 | head -1)"
+KILLMODE=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user show $SUT -p KillMode --value 2>/dev/null" 2>&1 | head -1)
+echo "KillMode=$KILLMODE SUT_CG=$SUT_CG"
+
+# (b) detached scope via nohup systemd-run --scope (sibling cgroup)
+SCOPE_UNIT="st-selftest-$$"
+docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; nohup systemd-run --user --scope --unit=$SCOPE_UNIT sleep 600 >/tmp/scope.log 2>&1 & sleep 1; cat /tmp/scope.log | head -3; echo launched" 2>&1 | head -5
+sleep 0.5
+SCOPE_PID=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user status $SCOPE_UNIT.scope 2>&1 | grep -oE '[0-9]+ /usr/bin/sleep' | awk '{print \$1}' | head -1" 2>&1 | tr -d '[:space:]')
+if [ -z "$SCOPE_PID" ] || [ "$SCOPE_PID" = "0" ]; then
+  SCOPE_PID=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; ps -o pid=,cgroup= | grep '$SCOPE_UNIT.scope' | awk '{print \$1}' | head -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]')
+fi
+SCOPE_CG=$(docker exec "$CONTAINER" cat /proc/$SCOPE_PID/cgroup 2>&1 | head -1)
+echo "SCOPE PID=$SCOPE_PID cgroup=$SCOPE_CG alive=$(docker exec "$CONTAINER" bash -c "kill -0 $SCOPE_PID 2>&1 && echo yes || echo no" 2>&1 | head -1)"
+
+# Verify insider is inside SUT cgroup (honest)
+if ! echo "$INSIDER_CG" | grep -q "drill-sut.service"; then echo "FAIL (a) setup: insider not in SUT cgroup ($INSIDER_CG)"; exit 2; fi
+if ! echo "$SCOPE_CG" | grep -q "st-selftest"; then echo "FAIL (b) setup: scope cgroup wrong ($SCOPE_CG)"; exit 2; fi
+echo "Setup OK: insider inside SUT cgroup, scope in sibling cgroup"
+
+echo "=== RESTART SUT (forced) ==="
+RESTART_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; python3 <<'PY'
+import subprocess, os
+env=dict(os.environ, XDG_RUNTIME_DIR='$RUNTIME_DIR')
+subprocess.run(['systemctl','--user','restart','$SUT'], env=env, timeout=10)
+PY
+sleep 1.5; systemctl --user is-active $SUT 2>&1; systemctl --user show $SUT -p MainPID --value 2>/dev/null" 2>&1 | head -10
+SUT_PID_AFTER=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user show $SUT -p MainPID --value 2>/dev/null" 2>&1 | tr -d '[:space:]')
+RESTART_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+echo "SUT before=$SUT_PID after=$SUT_PID_AFTER changed=$([ "$SUT_PID" != "$SUT_PID_AFTER" ] && echo yes || echo no)"
+
+# Verdict (a): old insider must be dead
+INSIDER_ALIVE=$(docker exec "$CONTAINER" bash -c "kill -0 $INSIDER_PID 2>&1 && echo yes || echo no" 2>&1 | head -1)
+echo "(a) insider $INSIDER_PID alive after restart: $INSIDER_ALIVE"
+if [ "$INSIDER_ALIVE" = "yes" ]; then echo "FAIL (a): insider survived"; exit 2; fi
+echo "PASS (a): insider DIED on restart (cgroup kill) — $INSIDER_PID gone, $INSIDER_CG killed"
+
+# New insider should be alive in new SUT cgroup
+NEW_INSIDER=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; ps -o pid=,ppid= | awk '\$2==$SUT_PID_AFTER{print \$1}' | head -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]')
+NEW_INSIDER_CG=$(docker exec "$CONTAINER" cat /proc/$NEW_INSIDER/cgroup 2>&1 | head -1)
+echo "New insider PID=$NEW_INSIDER cgroup=$NEW_INSIDER_CG alive=$(docker exec "$CONTAINER" bash -c "kill -0 $NEW_INSIDER 2>&1 && echo yes || echo no" 2>&1 | head -1)"
+
+# Verdict (b): scope must survive same pid
+SCOPE_ALIVE=$(docker exec "$CONTAINER" bash -c "kill -0 $SCOPE_PID 2>&1 && echo yes || echo no" 2>&1 | head -1)
+SCOPE_CG_AFTER=$(docker exec "$CONTAINER" cat /proc/$SCOPE_PID/cgroup 2>&1 | head -1)
+SCOPE_PID_AFTER=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user status $SCOPE_UNIT.scope 2>&1 | grep -oE '[0-9]+ /usr/bin/sleep' | awk '{print \$1}' | head -1" 2>&1 | tr -d '[:space:]')
+if [ -z "$SCOPE_PID_AFTER" ]; then SCOPE_PID_AFTER="$SCOPE_PID"; fi
+echo "(b) scope PID=$SCOPE_PID alive=$SCOPE_ALIVE cgroup=$SCOPE_CG_AFTER pid_unchanged=$([ "$SCOPE_PID" = "$SCOPE_PID_AFTER" ] && echo yes || echo no)"
+if [ "$SCOPE_ALIVE" != "yes" ]; then echo "FAIL (b): scope died"; exit 2; fi
+if [ "$SCOPE_PID" != "$SCOPE_PID_AFTER" ]; then echo "FAIL (b): pid changed"; exit 2; fi
+echo "PASS (b): scope SURVIVED restart (same pid $SCOPE_PID, sibling cgroup $SCOPE_CG not killed)"
+
+echo "=== SELF-TEST COMPLETE: (a) PASS (b) PASS — rig READY ==="
+echo "SUT $SUT_PID -> $SUT_PID_AFTER (changed)"
+echo "Insider $INSIDER_PID ($INSIDER_CG) died; new $NEW_INSIDER ($NEW_INSIDER_CG) alive"
+echo "Scope $SCOPE_PID $SCOPE_CG -> $SCOPE_CG_AFTER (same pid)"
+echo "UTC $RESTART_START -> $RESTART_END"

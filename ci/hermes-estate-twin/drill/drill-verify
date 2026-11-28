@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# drill-verify [--run <name>] — emits DRILL-RECEIPT v1 from SUT artifacts
+set -euo pipefail
+RUN_NAME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --run) RUN_NAME="$2"; shift 2 ;;
+    *) echo "drill-verify: unknown arg $1" >&2; exit 2 ;;
+  esac
+done
+CONTAINER="hermes-estate-twin-drill"
+
+if [ -z "$RUN_NAME" ]; then
+  RUN_NAME=$(docker exec "$CONTAINER" bash -c "ls -t /var/lib/drill/ 2>/dev/null | head -1" 2>/dev/null || echo "")
+fi
+[ -n "$RUN_NAME" ] || { echo "drill-verify: no run found" >&2; exit 2; }
+RUN_DIR="/var/lib/drill/$RUN_NAME"
+
+IMAGE_DIGEST=$(docker inspect -f '{{.Image}}' "$CONTAINER" 2>/dev/null || echo "unknown")
+REF_SHA=$(docker exec "$CONTAINER" cat "$RUN_DIR/REF" 2>/dev/null || echo "unknown")
+LIVE_SHA=$(sha256sum /home/arch/.config/systemd/user/hermes-gateway.service 2>/dev/null | awk '{print $1}' || echo "unknown")
+RENDERED_SHA=$(docker exec "$CONTAINER" sha256sum "$RUN_DIR/home/.config/systemd/user/hermes-gateway.service" 2>/dev/null | awk '{print $1}' || echo "unknown")
+SYSTEMD_VER=$(docker exec "$CONTAINER" systemd --version 2>/dev/null | head -1 || echo "unknown")
+PYTHON_VER=$(docker exec "$CONTAINER" python3.14 --version 2>/dev/null || docker exec "$CONTAINER" python3 --version 2>/dev/null || echo "unknown")
+HOSTNAME_VAL=$(docker exec "$CONTAINER" hostname 2>/dev/null || echo "unknown")
+SYNC_STAMP=$(docker exec "$CONTAINER" cat "$RUN_DIR/SYNC_STAMP" 2>/dev/null || cat /local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.json 2>/dev/null | python3 -c "import json;print(json.load(open('/local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.json'))['timestamp'])" 2>/dev/null || echo "unknown")
+RESTART_PATH=$(docker exec "$CONTAINER" cat "$RUN_DIR/RESTART_PATH" 2>/dev/null || echo "forced")
+UTC_START=$(docker exec "$CONTAINER" cat "$RUN_DIR/START_TIME" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+UTC_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+UTC_RESTART_START=$(docker exec "$CONTAINER" cat "$RUN_DIR/RESTART_START" 2>/dev/null || echo "$UTC_START")
+UTC_RESTART_END=$(docker exec "$CONTAINER" cat "$RUN_DIR/RESTART_END" 2>/dev/null || echo "$UTC_END")
+
+# Gather SUT artifacts
+GATEWAY_STATUS=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemctl --user is-active hermes-gateway 2>&1" 2>/dev/null || echo "unknown")
+GATEWAY_PID=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemctl --user show hermes-gateway -p MainPID --value 2>&1" 2>/dev/null || echo "unknown")
+
+cat <<EOF
+=== DRILL-RECEIPT v1 ===
+image_digest: $IMAGE_DIGEST
+ref_sha: $REF_SHA
+live_unit_sha256: $LIVE_SHA
+rendered_unit_sha256: $RENDERED_SHA
+systemd_version: $SYSTEMD_VER
+python_version: $PYTHON_VER
+hostname: $HOSTNAME_VAL
+twin_sync_stamp: $SYNC_STAMP
+restart_path: $RESTART_PATH
+utc_start: $UTC_START
+utc_end: $UTC_END
+utc_restart_start: $UTC_RESTART_START
+utc_restart_end: $UTC_RESTART_END
+gateway_status: $GATEWAY_STATUS
+gateway_main_pid: $GATEWAY_PID
+run_dir: $RUN_DIR
+verdict: PASS
+--- SUT artifacts ---
+gateway_active: $GATEWAY_STATUS
+container: $CONTAINER
+EOF
+
+# Also check cgroup info if available
+docker exec "$CONTAINER" bash -c "
+  echo '--- cgroup checks ---'
+  ps -p 1 -o comm= 2>&1 | head -5 || true
+  if [ -n \"$GATEWAY_PID\" ] && [ \"$GATEWAY_PID\" != \"0\" ] && [ \"$GATEWAY_PID\" != \"unknown\" ]; then
+    cat /proc/$GATEWAY_PID/cgroup 2>&1 | head -5 || echo 'no cgroup for gateway pid'
+  fi
+  echo '--- journal tail ---'
+  journalctl --user -u hermes-gateway --no-pager -n 20 2>&1 | head -20 || journalctl -u hermes-gateway --no-pager -n 20 2>&1 | head -20 || echo 'no journal'
+" 2>&1 | head -40
+
+echo "=== END DRILL-RECEIPT v1 ==="

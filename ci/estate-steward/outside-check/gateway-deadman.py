@@ -234,6 +234,12 @@ def main():
 #   state file, and from the moment this check first saw the file that way when
 #   there never was one. While the file cannot be used an incident is never
 #   cleared and direct mode is never switched off.
+#   An open incident is cleared only by a heartbeat the check had not seen when
+#   it alerted (the number in the file is compared): a change in events.jsonl or
+#   in the wall clock alone never sends a "back" line.
+#   The two parts are judged one after the other, each on its own: a fault while
+#   one is judged is logged and the other is still judged in the same read, and
+#   what a read has sent is in the state file even when that read then fails.
 #
 # What it does: one alert per incident through alert-sink.sh on both channels,
 # one line through the same sink when it clears (which also closes the issue).
@@ -358,15 +364,16 @@ def oc_span(seconds):
 
 def oc_read_beat_value(path, now):
     """A heartbeat file -> (epoch seconds or None, why it cannot be used, the
-    number the file holds or None)."""
+    number the file holds or None). Whatever bytes the file holds, content that
+    is not a number is "cannot be used", never an exception."""
     try:
-        with open(path) as f:
-            raw = f.read(64).strip()
+        with open(path, "rb") as f:
+            raw = f.read(64)
     except OSError as e:
         return None, "cannot be read (%s)" % (e.strerror or e), None
     try:
-        value = float(raw)
-    except ValueError:
+        value = float(raw.decode("ascii").strip())
+    except ValueError:                       # UnicodeDecodeError is a ValueError
         return None, "does not hold a number", None
     if not (0 < value <= now + OC_FUTURE_SLACK):
         return (None, "holds a time that is not in the past",
@@ -394,6 +401,7 @@ def oc_last(now, path, rec):
         rec.pop("unreadable_since", None)
         rec.pop("ahead", None)
         rec["last_good"] = beat
+        rec["last_value"] = value            # the number itself, to tell a new heartbeat
         return beat, ""
     if value is not None:
         rec["ahead"] = value
@@ -404,6 +412,18 @@ def oc_last(now, path, rec):
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value:
             marks.append(value)
     return min(marks), why
+
+
+def oc_new_beat(rec, why):
+    """Is there a heartbeat that the check had not seen when it alerted? An open
+    incident is cleared by nothing else: the verdict also depends on events.jsonl
+    and on the wall clock, and neither of those shows that the part came back.
+    The numbers are compared, not their order: after the clock was set back a real
+    new heartbeat can hold an earlier time. An open incident recorded without the
+    number (an older state file) takes the one the file holds now."""
+    if rec.get("down") and "alerted_on" not in rec:
+        rec["alerted_on"] = rec.get("last_value")
+    return not why and rec.get("last_value") != rec.get("alerted_on")
 
 
 def oc_parse_at(text):
@@ -440,9 +460,9 @@ def oc_first_waiting_event(path, last, now, tail_bytes):
     for line in data.splitlines():
         try:
             ev = json.loads(line)
-        except ValueError:
+            at = oc_parse_at(ev.get("at")) if isinstance(ev, dict) else None
+        except Exception:                    # a line that cannot be read is passed over
             continue
-        at = oc_parse_at(ev.get("at")) if isinstance(ev, dict) else None
         if at is None or not (int(last) <= at <= now + OC_FUTURE_SLACK):
             continue
         if first is None or at < first:
@@ -498,18 +518,44 @@ def oc_direct(cfg, key, reason, home):
     return True, ""
 
 
+OC_FOOTER = ("Sent by the outside check (system crontab, alert-sink.sh on both "
+             "channels), not through the steward's sender. Alert only: nothing was "
+             "restarted and no recovery agent was started.")
+OC_SAID = set()                  # fault lines already logged by this process
+
+
 def oc_step(now, cfg, st, home, act=True):
     """One read of both heartbeats. Changes ``st``; with ``act`` it also alerts,
-    clears and runs the direct-mode commands. Returns (summary, next wake time)."""
-    control = os.path.join(home, "steward", "control")
-    footer = ("Sent by the outside check (system crontab, alert-sink.sh on both "
-              "channels), not through the steward's sender. Alert only: nothing was "
-              "restarted and no recovery agent was started.")
+    clears and runs the direct-mode commands. Returns (summary, next wake time).
+    Each part is judged on its own: a fault while one is judged is logged (once per
+    invocation) and the other part is still judged in the same read."""
+    parts, wakes = [], []
+    for name, judge in (("collector", oc_collector), ("steward", oc_steward)):
+        try:
+            text, wake = judge(now, cfg, st, home, act)
+        except Exception as e:
+            text, wake = "%s NOT JUDGED on this read (%r)" % (name, e), None
+            said = ("outside-check: the %s could not be judged on this read: %r"
+                    % (name, e))[:600]
+            if act and said not in OC_SAID:
+                OC_SAID.add(said)
+                try:
+                    log(said)
+                except Exception:
+                    pass
+        parts.append(text[:1200])
+        if wake is not None and wake > now:
+            wakes.append(wake)
+    return "; ".join(parts), (min(wakes) if wakes else None)
 
-    # ---- the collector -------------------------------------------------------
+
+def oc_collector(now, cfg, st, home, act):
+    """The collector's half of one read. Returns (summary, next wake time)."""
+    footer = OC_FOOTER
     c = st.setdefault("collector", {})
-    c_path = os.path.join(control, "heartbeat-collector")
+    c_path = os.path.join(home, "steward", "control", "heartbeat-collector")
     c_last, c_why = oc_last(now, c_path, c)
+    c_new = oc_new_beat(c, c_why)
     c_limit = float(cfg["collector_silent_s"])
     c_silent = now - c_last
     c_down = c_silent >= c_limit
@@ -523,22 +569,32 @@ def oc_step(now, cfg, st, home, act=True):
                             "While it is silent no new events are written (idle cards, new "
                             "blocks, failed jobs, alerts, drift), so the steward sees "
                             "nothing new.\n%s" % (c_detail, oc_span(c_limit), c_path, footer)])
-        c.update({"down": True, "since": c_last, "alerted_at": now})
+        c.update({"down": True, "since": c_last, "alerted_at": now,
+                  "alerted_on": c.get("last_value")})
         log("outside-check ALERT sent: collector silent: %s" % c_detail)
-    elif act and not c_down and c.get("down") and not c_why:
+    elif act and not c_down and c.get("down") and c_new:
         line = ("outside check: the estate collector is writing its heartbeat again "
                 "(%s). It was silent from %s." % (c_detail, oc_iso(c.get("since") or c_last)))
         run_sink(["--tag", OC_TAG_COLLECTOR, "--channel", "both",
                   "--title", "ESTATE COLLECTOR BACK (outside check)", "--body", line,
                   "--close", "--close-body", line])
-        for key in ("down", "since", "alerted_at"):
+        for key in ("down", "since", "alerted_at", "alerted_on"):
             c.pop(key, None)
         log("outside-check CLEARED: collector: %s" % c_detail)
+    # An incident that is open stays open until a new heartbeat is read, whatever
+    # the count says: nothing else shows that the part came back.
+    return ("collector %s: %s" % ("SILENT" if c_down or c.get("down") else "ok", c_detail),
+            c_last + c_limit)
 
-    # ---- the steward ---------------------------------------------------------
+
+def oc_steward(now, cfg, st, home, act):
+    """The steward's half of one read. Returns (summary, next wake time)."""
+    footer = OC_FOOTER
+    control = os.path.join(home, "steward", "control")
     s = st.setdefault("steward", {})
     s_path = os.path.join(control, "heartbeat-steward")
     s_last, s_why = oc_last(now, s_path, s)
+    s_new = oc_new_beat(s, s_why)
     first_event = oc_first_waiting_event(os.path.join(control, "events.jsonl"), s_last, now,
                                          int(cfg["events_tail_bytes"]))
     missed, s_reason, s_next = oc_missed_runs(now, s_last, first_event, cfg["run_slot_s"])
@@ -554,6 +610,7 @@ def oc_step(now, cfg, st, home, act=True):
             done, err = oc_direct(cfg, "direct_on_cmd", "steward missed %d runs: %s"
                                   % (missed, s_reason), home)
             s["direct_tried_at"] = now
+            s["direct_on"] = bool(done)       # kept even if the sink call then fails
         direct_line = ("The collector was told to switch to direct mode (its events go "
                        "straight to the phone)." if done else
                        "The collector was NOT switched to direct mode: %s." % err)
@@ -562,7 +619,8 @@ def oc_step(now, cfg, st, home, act=True):
                   "--body", "The steward has missed %d runs it should have made: %s.\n"
                             "Steward heartbeat: %s\nFile: %s\n%s\n%s"
                             % (missed, s_reason, s_detail, s_path, direct_line, footer)])
-        s.update({"down": True, "since": s_last, "alerted_at": now, "direct_on": bool(done)})
+        s.update({"down": True, "since": s_last, "alerted_at": now, "direct_on": bool(done),
+                  "alerted_on": s.get("last_value")})
         s.pop("direct_off_pending", None)
         log("outside-check ALERT sent: steward missed %d runs: %s; direct mode %s"
             % (missed, s_reason, "on" if done else "NOT switched (%s)" % err))
@@ -572,7 +630,7 @@ def oc_step(now, cfg, st, home, act=True):
         s["direct_tried_at"] = now
         s["direct_on"] = bool(done)
         log("outside-check: direct mode retry: %s" % ("on" if done else "failed (%s)" % err))
-    elif act and not s_down and s.get("down") and not s_why:
+    elif act and not s_down and s.get("down") and s_new:
         if s.get("direct_on"):
             done, err = oc_direct(cfg, "direct_off_cmd", "steward is running again", home)
             s["direct_tried_at"] = now
@@ -588,7 +646,7 @@ def oc_step(now, cfg, st, home, act=True):
         run_sink(["--tag", OC_TAG_STEWARD, "--channel", "both",
                   "--title", "ESTATE STEWARD BACK (outside check)", "--body", line,
                   "--close", "--close-body", line])
-        for key in ("down", "since", "alerted_at"):
+        for key in ("down", "since", "alerted_at", "alerted_on"):
             s.pop(key, None)
         log("outside-check CLEARED: steward: %s%s" % (s_detail, direct_line))
     elif act and not s_down and not s_why and s.get("direct_off_pending") and retry_due:
@@ -599,15 +657,10 @@ def oc_step(now, cfg, st, home, act=True):
             s.pop("direct_off_pending", None)
         log("outside-check: direct mode off retry: %s" % ("off" if done else "failed (%s)" % err))
 
-    # An incident that is open stays open while the heartbeat file cannot be used,
-    # whatever the count says: nothing shows that the part came back.
-    summary = "collector %s: %s; steward %s: %s, %d missed run%s%s" % (
-        "SILENT" if c_down or (c_why and c.get("down")) else "ok", c_detail,
-        "DOWN" if s_down or (s_why and s.get("down")) else "ok", s_detail,
+    return ("steward %s: %s, %d missed run%s%s" % (
+        "DOWN" if s_down or s.get("down") else "ok", s_detail,
         missed, "" if missed == 1 else "s",
-        (" (%s)" % s_reason) if s_reason else "")
-    wakes = [t for t in (c_last + c_limit, s_next) if t > now]
-    return summary, (min(wakes) if wakes else None)
+        (" (%s)" % s_reason) if s_reason else ""), s_next)
 
 
 def outside_check(argv):
@@ -639,16 +692,20 @@ def outside_check(argv):
             now = time.time()
             st = oc_read_state()
             before = json.dumps(st, sort_keys=True)
-            summary, wake = oc_step(now, cfg, st, home, act=not dry)
+            try:
+                summary, wake = oc_step(now, cfg, st, home, act=not dry)
+            finally:
+                # What this read has sent is kept, even when the read then fails.
+                if not dry:
+                    st["control_seen"] = control
+                    if json.dumps(st, sort_keys=True) != before:
+                        oc_write_state(st)
             if dry:
                 print("outside-check dry-run: %s" % summary)
                 print("outside-check dry-run: direct_on_cmd %s; direct_off_cmd %s"
                       % tuple("set" if cfg.get(key) else "NOT set"
                               for key in ("direct_on_cmd", "direct_off_cmd")))
                 return
-            st["control_seen"] = control
-            if json.dumps(st, sort_keys=True) != before:
-                oc_write_state(st)
             if first:
                 log("outside-check: %s" % summary)
                 first = False

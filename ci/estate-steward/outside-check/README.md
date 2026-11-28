@@ -15,7 +15,7 @@ Nothing here is installed on the live estate. Installing is the go-live step.
 |---|---|
 | `gateway-deadman.py` | The delivered script: the live file with an added tail. |
 | `baseline/gateway-deadman.live.py` | The live file as read on 2026-11-27, sha256 `2d6f917e94b58774f041a6d1c65027955e018c503946a25ca7cdbb448c14df32`. Not edited. |
-| `gateway-deadman.diff` | `diff -u` of the two. One hunk, 467 lines added, one removed: the live file's last line (`sys.exit(main())`) gives way to the added part and a last block that calls it after `main()`. |
+| `gateway-deadman.diff` | `diff -u` of the two. One hunk, 524 lines added, one removed: the live file's last line (`sys.exit(main())`) gives way to the added part and a last block that calls it after `main()`. |
 | `make_diff.py` | Re-makes `gateway-deadman.diff` and prints its shape; refuses when the live file is no longer the baseline. Writes nothing else. |
 | `outside-check.json.example` | The settings, with their defaults. |
 | `tests/` | Unit tests (`python3 -m unittest`). |
@@ -44,7 +44,15 @@ the steward is not installed and the added part does nothing and logs nothing.
 |---|---|
 | Collector silent | No heartbeat for 300 s (`collector_silent_s`). |
 | Steward missed 2 runs | A run is due when an event has been waiting since the last run, and at every top of the hour. One run slot is 1200 s (`run_slot_s`: one launcher tick, the 15-minute run limit, slack). Events waiting for 2 slots (40 minutes), or 2 hourly marks each passed by one slot, are 2 missed runs. |
-| Heartbeat file cannot be used (missing, empty, not a number, a time more than 2 minutes ahead of the clock) | It never makes a part look healthier than its last good heartbeat did. The last good heartbeat is kept in the state file, and silence is counted from it; when there never was one (a fresh install), from the moment the check first saw the file that way. While the file cannot be used an open incident is never cleared, the issue is not closed and direct mode is not switched off: only a usable heartbeat does that. A time that was refused for being ahead of the clock is not believed later either, when the clock reaches it; a file holding another time is. |
+| Heartbeat file cannot be used (missing, empty, not a number whatever bytes it holds, a time more than 2 minutes ahead of the clock) | It never makes a part look healthier than its last good heartbeat did. The last good heartbeat is kept in the state file, and silence is counted from it; when there never was one (a fresh install), from the moment the check first saw the file that way. While the file cannot be used an open incident is never cleared, the issue is not closed and direct mode is not switched off: only a usable heartbeat does that. A time that was refused for being ahead of the clock is not believed later either, when the clock reaches it; a file holding another time is. |
+| An incident is open | It is cleared only by a heartbeat the check had not seen when it alerted: the number in the file is kept in the state (`alerted_on`) and compared, not ordered, so a real new heartbeat written after the clock was set back counts. The verdict also depends on `events.jsonl` and on the wall clock; a change in either with the heartbeat unchanged sends no "back" line, closes no issue and does not run `direct_off_cmd`. |
+
+The two parts are judged one after the other, each on its own. A fault while one
+part is judged (the file, the events, the sink, the direct-mode command) is
+logged once per invocation as `the <part> could not be judged on this read`, and
+the other part is still judged in the same read. What a read has sent is written
+to the state file even when that read then fails, so one alert per incident holds
+then too.
 
 On each verdict:
 
@@ -131,6 +139,12 @@ stand-in sink, about 30 s on the host):
   into a silence; the caps and the monotonic watch; the estate home given to the
   direct-mode command; the `--dry-run` line about the commands; the control folder
   that is gone.
+- `tests/test_review_r2.py`: review round 2. A heartbeat file holding bytes that
+  are not text, for both parts, during an incident and into a silence; one part
+  made to fail while the other is alerted once over three runs, both ways, in the
+  process and as the crontab runs it; an open incident with the heartbeat
+  unchanged while the events file is removed, emptied or rotated or the clock is
+  set back, then a real new heartbeat and one clear.
 
 To see the new tests fail on the live file:
 `OUTSIDE_CHECK_SCRIPT=$PWD/baseline/gateway-deadman.live.py python3 -m unittest tests/test_outside_check.py`.
@@ -190,3 +204,13 @@ expect that alert.
 - While direct mode is on, the collector sends its events to the phone and does
   not queue them, so only the hourly rule sees a steward that stays down.
 - If the state file cannot be written, an incident is alerted again on every run.
+- A part that could not be judged is only logged (`gateway-deadman.log`); nothing
+  tells the operator. An alert for "the outside check failed N runs in a row"
+  would be a design addition (review round 2, point P1 for the orchestrator).
+- An open incident waits for a new heartbeat even when the verdict has dropped
+  for another reason (the clock was set back, `collector_silent_s` was raised):
+  the "back" line then comes with the collector's next minute or the steward's
+  next run.
+- The number compared is the last one the check read. A heartbeat written and
+  replaced between two reads is never seen, and a file put back with a number
+  from before the last one read counts as new.

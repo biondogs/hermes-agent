@@ -90,7 +90,7 @@ class Rules(unittest.TestCase):
         with open(path, "w") as fh:
             fh.write("1250")
         self.assertEqual(self.m.oc_last(1300.0, path, rec), (1250.0, ""))
-        self.assertEqual(rec, {"last_good": 1250.0})     # kept for when the file goes bad
+        self.assertEqual(rec, {"last_good": 1250.0, "last_value": 1250.0})   # kept for when the file goes bad
         os.remove(path)
 
     def test_first_waiting_event(self):

@@ -1,0 +1,12 @@
+[Unit]
+Description=Every minute: estate steward collector (twin)
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=1min
+AccuracySec=1s
+# A missed minute is worth running late: idle and veto windows depend on the beat.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

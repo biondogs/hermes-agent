@@ -1,0 +1,15 @@
+[Unit]
+Description=Estate steward collector (runs inside the estate twin)
+Documentation=file:///local/projects/software-co/ci/estate-steward/collector/README.md
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# The twin is a container, so the operating-system timer that drives it lives in the
+# host's user instance and starts one collector run inside the container. Everything the
+# collector touches is inside the twin: its estate home is mounted there and the live
+# estate is never read. HERMES_KANBAN_HOME is set here, not inherited (contract v2).
+ExecStart=/local/projects/software-co/ci/estate-steward/collector/systemd/twin/run.sh
+# One run must not pile up on the next minute.
+TimeoutStartSec=55

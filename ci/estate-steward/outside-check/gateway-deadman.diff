@@ -1,6 +1,6 @@
 --- live: ~/.hermes/scripts/gateway-deadman.py sha256 2d6f917e94b58774f041a6d1c65027955e018c503946a25ca7cdbb448c14df32
 +++ delivered: ci/estate-steward/outside-check/gateway-deadman.py
-@@ -204,5 +204,414 @@
+@@ -204,5 +204,471 @@
      return 0
  
  
@@ -28,8 +28,12 @@
 +#       of the hour. One run slot is run_slot_s (1200 s: one launcher tick plus
 +#       the 15-minute run limit plus slack). Events waiting for 2 slots, or 2
 +#       hourly marks each passed by one slot, are 2 missed runs.
-+#   A heartbeat file that is missing or unreadable counts as silent from the
-+#   moment this check first saw it that way.
++#   A heartbeat file that cannot be used (missing, empty, not a number, a time
++#   ahead of the clock) never makes a part look healthier than its last good
++#   heartbeat did: silence is counted from that heartbeat, which is kept in the
++#   state file, and from the moment this check first saw the file that way when
++#   there never was one. While the file cannot be used an incident is never
++#   cleared and direct mode is never switched off.
 +#
 +# What it does: one alert per incident through alert-sink.sh on both channels,
 +# one line through the same sink when it clears (which also closes the issue).
@@ -40,7 +44,10 @@
 +#
 +# One invocation keeps watching for watch_s (290 s of the 300 s between two
 +# crontab runs), so that an alert leaves when the silence reaches its limit and
-+# not up to 5 minutes later. watch_s 0 = read once and exit.
++# not up to 5 minutes later. watch_s 0 = read once and exit. The watch is
++# measured on the monotonic clock from the start of the process, and the
++# settings that decide how long one invocation holds the crontab lock are cut
++# at OC_CAPS (a cut value is logged).
 +#
 +# Settings: outside-check.json beside this script (or $OUTSIDE_CHECK_CONFIG).
 +# State: ~/.hermes/state/outside-check-state.json (the gateway state file above
@@ -48,7 +55,7 @@
 +# --dry-run prints the verdicts and changes nothing; --simulate-stale (the
 +# gateway self-test) skips this part.
 +# =============================================================================
-+OC_STARTED = time.time()
++OC_STARTED = time.monotonic()    # the watch is measured from here, never on the wall clock
 +OC_STATE = os.path.join(HERMES, "state", "outside-check-state.json")
 +OC_CONFIG = os.environ.get("OUTSIDE_CHECK_CONFIG") or os.path.join(
 +    os.path.dirname(os.path.abspath(__file__)), "outside-check.json")
@@ -68,6 +75,11 @@
 +    "direct_retry_s": 300,
 +    "events_tail_bytes": 1048576,
 +}
++# The most these settings may be: one invocation holds the crontab's flock for as
++# long as it lives, and the gateway check runs only when a new one starts.
++OC_CAPS = {"watch_s": 290,                 # under the 300 s between two crontab runs
++           "direct_cmd_timeout_s": 60,
++           "events_tail_bytes": 8388608}
 +
 +
 +def oc_config():
@@ -101,6 +113,11 @@
 +        cfg["run_slot_s"] = OC_DEFAULTS["run_slot_s"]
 +    if cfg["missed_runs"] < 1:
 +        cfg["missed_runs"] = OC_DEFAULTS["missed_runs"]
++    for key, cap in OC_CAPS.items():
++        if cfg[key] > cap:
++            log("outside-check: setting %s=%s is over the cap and was cut to %s"
++                % (key, cfg[key], cap))
++            cfg[key] = cap
 +    return cfg
 +
 +
@@ -139,31 +156,54 @@
 +    return "%d h %d min" % (seconds // 3600, seconds % 3600 // 60)
 +
 +
-+def oc_read_beat(path, now):
-+    """A heartbeat file -> (epoch seconds, "") or (None, why it cannot be used)."""
++def oc_read_beat_value(path, now):
++    """A heartbeat file -> (epoch seconds or None, why it cannot be used, the
++    number the file holds or None)."""
 +    try:
 +        with open(path) as f:
 +            raw = f.read(64).strip()
 +    except OSError as e:
-+        return None, "cannot be read (%s)" % (e.strerror or e)
++        return None, "cannot be read (%s)" % (e.strerror or e), None
 +    try:
 +        value = float(raw)
 +    except ValueError:
-+        return None, "does not hold a number"
++        return None, "does not hold a number", None
 +    if not (0 < value <= now + OC_FUTURE_SLACK):
-+        return None, "holds a time that is not in the past"
-+    return min(value, now), ""
++        return (None, "holds a time that is not in the past",
++                value if now < value < float("inf") else None)
++    return min(value, now), "", value
++
++
++def oc_read_beat(path, now):
++    """A heartbeat file -> (epoch seconds, "") or (None, why it cannot be used)."""
++    return oc_read_beat_value(path, now)[:2]
 +
 +
 +def oc_last(now, path, rec):
-+    """The moment silence is counted from: the heartbeat, or, while the file cannot
-+    be used, the moment this check first saw it that way (kept in ``rec``)."""
-+    beat, why = oc_read_beat(path, now)
++    """The moment silence is counted from, and why the file cannot be used ("" when
++    it can). A usable heartbeat is kept in ``rec`` as ``last_good``. While the file
++    cannot be used the part never looks healthier than it did before: the moment is
++    the earliest of the last good heartbeat, the start of an open incident and the
++    moment this check first saw the file that way. A time that was refused for
++    being ahead of the clock (kept as ``ahead``) is not believed later either, when
++    the clock has caught up with it: only a file that holds another time is."""
++    beat, why, value = oc_read_beat_value(path, now)
++    if beat is not None and value == rec.get("ahead"):
++        beat, why = None, "holds a time that was ahead of the clock when it was first read"
 +    if beat is not None:
 +        rec.pop("unreadable_since", None)
++        rec.pop("ahead", None)
++        rec["last_good"] = beat
 +        return beat, ""
++    if value is not None:
++        rec["ahead"] = value
 +    rec.setdefault("unreadable_since", now)
-+    return min(rec["unreadable_since"], now), why
++    marks = [now]
++    for key in ("unreadable_since", "last_good") + (("since",) if rec.get("down") else ()):
++        value = rec.get(key)
++        if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value:
++            marks.append(value)
++    return min(marks), why
 +
 +
 +def oc_parse_at(text):
@@ -244,9 +284,10 @@
 +    if not argv:
 +        return False, "no %s is configured" % key
 +    env = dict(os.environ)
-+    env.setdefault("HERMES_KANBAN_HOME", home)
++    env["HERMES_KANBAN_HOME"] = home      # the estate home that was read, whatever the environment says
++    limit = min(float(cfg["direct_cmd_timeout_s"]), float(OC_CAPS["direct_cmd_timeout_s"]))
 +    try:
-+        p = subprocess.run(argv, timeout=float(cfg["direct_cmd_timeout_s"]), env=env,
++        p = subprocess.run(argv, timeout=limit, env=env,
 +                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
 +                           stderr=subprocess.PIPE)
 +    except Exception as e:
@@ -284,7 +325,7 @@
 +                            "nothing new.\n%s" % (c_detail, oc_span(c_limit), c_path, footer)])
 +        c.update({"down": True, "since": c_last, "alerted_at": now})
 +        log("outside-check ALERT sent: collector silent: %s" % c_detail)
-+    elif act and not c_down and c.get("down"):
++    elif act and not c_down and c.get("down") and not c_why:
 +        line = ("outside check: the estate collector is writing its heartbeat again "
 +                "(%s). It was silent from %s." % (c_detail, oc_iso(c.get("since") or c_last)))
 +        run_sink(["--tag", OC_TAG_COLLECTOR, "--channel", "both",
@@ -331,7 +372,7 @@
 +        s["direct_tried_at"] = now
 +        s["direct_on"] = bool(done)
 +        log("outside-check: direct mode retry: %s" % ("on" if done else "failed (%s)" % err))
-+    elif act and not s_down and s.get("down"):
++    elif act and not s_down and s.get("down") and not s_why:
 +        if s.get("direct_on"):
 +            done, err = oc_direct(cfg, "direct_off_cmd", "steward is running again", home)
 +            s["direct_tried_at"] = now
@@ -350,7 +391,7 @@
 +        for key in ("down", "since", "alerted_at"):
 +            s.pop(key, None)
 +        log("outside-check CLEARED: steward: %s%s" % (s_detail, direct_line))
-+    elif act and not s_down and s.get("direct_off_pending") and retry_due:
++    elif act and not s_down and not s_why and s.get("direct_off_pending") and retry_due:
 +        done, err = oc_direct(cfg, "direct_off_cmd", "steward is running again", home)
 +        s["direct_tried_at"] = now
 +        if done:
@@ -358,9 +399,12 @@
 +            s.pop("direct_off_pending", None)
 +        log("outside-check: direct mode off retry: %s" % ("off" if done else "failed (%s)" % err))
 +
++    # An incident that is open stays open while the heartbeat file cannot be used,
++    # whatever the count says: nothing shows that the part came back.
 +    summary = "collector %s: %s; steward %s: %s, %d missed run%s%s" % (
-+        "SILENT" if c_down else "ok", c_detail,
-+        "DOWN" if s_down else "ok", s_detail, missed, "" if missed == 1 else "s",
++        "SILENT" if c_down or (c_why and c.get("down")) else "ok", c_detail,
++        "DOWN" if s_down or (s_why and s.get("down")) else "ok", s_detail,
++        missed, "" if missed == 1 else "s",
 +        (" (%s)" % s_reason) if s_reason else "")
 +    wakes = [t for t in (c_last + c_limit, s_next) if t > now]
 +    return summary, (min(wakes) if wakes else None)
@@ -375,12 +419,21 @@
 +    try:
 +        cfg = oc_config()
 +        home = oc_estate_home(cfg)
-+        if not os.path.isdir(os.path.join(home, "steward", "control")):
-+            if dry:
++        control = os.path.join(home, "steward", "control")
++        if not os.path.isdir(control):
++            if oc_read_state().get("control_seen") == control:
++                # It was there on an earlier run: say so, keep the open incidents.
++                line = ("%s is gone (it was there on an earlier run): heartbeat checks "
++                        "skipped, open incidents are kept as they are" % control)
++                if dry:
++                    print("outside-check dry-run: %s" % line)
++                else:
++                    log("outside-check: %s" % line)
++            elif dry:
 +                print("outside-check dry-run: no %s/steward/control: the steward is not "
 +                      "installed, heartbeat checks skipped" % home)
 +            return
-+        deadline = OC_STARTED + float(cfg["watch_s"])
++        deadline = OC_STARTED + min(float(cfg["watch_s"]), float(OC_CAPS["watch_s"]))
 +        first = True
 +        while True:
 +            now = time.time()
@@ -389,19 +442,23 @@
 +            summary, wake = oc_step(now, cfg, st, home, act=not dry)
 +            if dry:
 +                print("outside-check dry-run: %s" % summary)
++                print("outside-check dry-run: direct_on_cmd %s; direct_off_cmd %s"
++                      % tuple("set" if cfg.get(key) else "NOT set"
++                              for key in ("direct_on_cmd", "direct_off_cmd")))
 +                return
++            st["control_seen"] = control
 +            if json.dumps(st, sort_keys=True) != before:
 +                oc_write_state(st)
 +            if first:
 +                log("outside-check: %s" % summary)
 +                first = False
-+            now = time.time()
-+            if now >= deadline:
++            left = deadline - time.monotonic()
++            if left <= 0:
 +                return
 +            nap = float(cfg["poll_s"]) or 1.0
 +            if wake is not None:
-+                nap = min(nap, max(0.2, wake - now + 0.05))
-+            time.sleep(min(nap, max(0.0, deadline - now)))
++                nap = min(nap, max(0.2, wake - time.time() + 0.05))
++            time.sleep(min(nap, left))
 +    except Exception as e:
 +        try:
 +            log("outside-check failed (the gateway check is not affected): %r" % (e,))

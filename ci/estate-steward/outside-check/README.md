@@ -15,7 +15,8 @@ Nothing here is installed on the live estate. Installing is the go-live step.
 |---|---|
 | `gateway-deadman.py` | The delivered script: the live file with an added tail. |
 | `baseline/gateway-deadman.live.py` | The live file as read on 2026-11-27, sha256 `2d6f917e94b58774f041a6d1c65027955e018c503946a25ca7cdbb448c14df32`. Not edited. |
-| `gateway-deadman.diff` | `diff -u` of the two. One hunk, 377 lines added, one removed: the live file's last line (`sys.exit(main())`) gives way to the added part and a last block that calls it after `main()`. |
+| `gateway-deadman.diff` | `diff -u` of the two. One hunk, 467 lines added, one removed: the live file's last line (`sys.exit(main())`) gives way to the added part and a last block that calls it after `main()`. |
+| `make_diff.py` | Re-makes `gateway-deadman.diff` and prints its shape; refuses when the live file is no longer the baseline. Writes nothing else. |
 | `outside-check.json.example` | The settings, with their defaults. |
 | `tests/` | Unit tests (`python3 -m unittest`). |
 | `twin/` | Stand-in alert sink, twin acceptance, host driver, receipts. |
@@ -43,7 +44,7 @@ the steward is not installed and the added part does nothing and logs nothing.
 |---|---|
 | Collector silent | No heartbeat for 300 s (`collector_silent_s`). |
 | Steward missed 2 runs | A run is due when an event has been waiting since the last run, and at every top of the hour. One run slot is 1200 s (`run_slot_s`: one launcher tick, the 15-minute run limit, slack). Events waiting for 2 slots (40 minutes), or 2 hourly marks each passed by one slot, are 2 missed runs. |
-| Heartbeat file missing or unreadable | Counts as silent from the moment the check first saw it that way, so a fresh install gets the same time as a healthy part. A time more than 2 minutes ahead of the clock is treated as unreadable. |
+| Heartbeat file cannot be used (missing, empty, not a number, a time more than 2 minutes ahead of the clock) | It never makes a part look healthier than its last good heartbeat did. The last good heartbeat is kept in the state file, and silence is counted from it; when there never was one (a fresh install), from the moment the check first saw the file that way. While the file cannot be used an open incident is never cleared, the issue is not closed and direct mode is not switched off: only a usable heartbeat does that. A time that was refused for being ahead of the clock is not believed later either, when the clock reaches it; a file holding another time is. |
 
 On each verdict:
 
@@ -65,13 +66,40 @@ crontab runs. It sleeps until the moment a limit would be reached and looks agai
 at least every 20 s (`poll_s`). So the alert leaves when the silence reaches its
 limit, not up to 5 minutes later, and a recovery is seen within about 20 s. With
 `watch_s: 0` the check reads once per run and exits, as the gateway check does.
+The watch is measured on the monotonic clock from the start of the process, so a
+wall clock that is set back does not lengthen it.
+
+**How long one invocation can hold the crontab lock.** The gateway check runs
+only when a new invocation starts, so the settings that decide this are cut at
+fixed caps, and a cut value is logged:
+
+| Setting | Cap |
+|---|---|
+| `watch_s` | 290 s |
+| `direct_cmd_timeout_s` | 60 s |
+| `events_tail_bytes` | 8 MiB |
+
+In the normal case the process ends 290 s after it started. The worst case is
+530 s: no read of the heartbeats starts after the 290 s mark, and the last read
+can at most send one collector alert or clear (the sink is stopped after 90 s),
+run one direct-mode command (60 s) and send one steward alert or clear (90 s).
+The same sum holds when the gateway check itself was slow (its two sink calls,
+180 s, then one read). So one crontab run at most is skipped by `flock -n`, and
+the gateway check is then made 5 minutes late, against its 45-minute limit.
 
 State: `~/.hermes/state/outside-check-state.json` (the gateway's state file is not
-touched). Log: the same `~/.hermes/logs/gateway-deadman.log`, one line per run
+touched). It holds, for each part, the last good heartbeat and the open incident,
+and the control folder that was read. It is rewritten when a heartbeat changes
+(about once a minute for the collector). Log: the same
+`~/.hermes/logs/gateway-deadman.log`, one line per run
 plus one per alert, clear or direct-mode attempt. `--dry-run` prints the verdicts
-and changes nothing. `--simulate-stale` (the gateway self-test) skips this part.
+and whether each of the two direct-mode commands is set, and changes nothing.
+`--simulate-stale` (the gateway self-test) skips this part.
 A fault in the added part is logged and never changes the gateway check's result
 or exit code.
+
+If the control folder was there on an earlier run and is gone, the check logs one
+line per run saying so, sends nothing and keeps the open incidents as they are.
 
 ## Settings
 
@@ -98,6 +126,12 @@ stand-in sink, about 30 s on the host):
   the script end to end, and that the added source starts only the sink and the
   configured command.
 
+- `tests/test_review_r1.py`: review round 1. A heartbeat file that becomes
+  unusable (removed, emptied, text, `nan`, dated ahead) during an incident or 200 s
+  into a silence; the caps and the monotonic watch; the estate home given to the
+  direct-mode command; the `--dry-run` line about the commands; the control folder
+  that is gone.
+
 To see the new tests fail on the live file:
 `OUTSIDE_CHECK_SCRIPT=$PWD/baseline/gateway-deadman.live.py python3 -m unittest tests/test_outside_check.py`.
 
@@ -121,7 +155,9 @@ test, the steward run is a stub that exits 0, and `run_slot_s` is 120 s there.
    If it differs, re-make the diff first.
 2. Copy `gateway-deadman.py` over it and put `outside-check.json` beside it with
    the two collector commands filled in. The crontab line stays as it is.
-3. `python3 ~/.hermes/scripts/gateway-deadman.py --dry-run` prints both verdicts.
+3. `python3 ~/.hermes/scripts/gateway-deadman.py --dry-run` prints both verdicts
+   and a line that says whether `direct_on_cmd` and `direct_off_cmd` are set. Both
+   must read `set` before the first incident.
 4. Rollback: put the previous file back (it is `baseline/gateway-deadman.live.py`)
    and remove `outside-check.json` and `state/outside-check-state.json`.
 
@@ -132,10 +168,15 @@ expect that alert.
 
 ## Known limits
 
+- After the host was off or rebooting for longer than the limits, the first run
+  sends one alert for each part whose heartbeat is older than its limit, and one
+  clear line for each when that part writes its heartbeat again (the collector
+  within about a minute, the steward after its next run).
 - The process now lives for about 290 s of every 300 s. If an alert or a clear is
   sent in its last seconds and the sink is slow, the process can still be running
   when the next crontab minute comes; `flock -n` then skips that one run, and the
-  gateway check is made 5 minutes later. The gateway's limit is 45 minutes.
+  gateway check is made 5 minutes later. The gateway's limit is 45 minutes. The
+  worst-case length of one invocation is 530 s (see above).
 - An alert whose moment falls in the 10 s between two invocations is sent up to
   about 12 s late.
 - The steward's heartbeat means "the launcher is alive and finishing runs", not

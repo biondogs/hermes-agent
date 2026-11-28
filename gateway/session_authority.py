@@ -820,7 +820,17 @@ class SessionAuthority:
         self.authorize(actor, ref, 'session:submit')
         row = admission_row(authority_persistence(self).admissions.get(admission_id=admission_id))
         if row is None or row['target_session_id'] != ref.session_id:
-            raise AuthorityRefusal('not_found')
+            # S-12 fallback: adopted detached kanban workers seed LiveSession.settling
+            try:
+                live_fb = self.sessions.get(ref.session_id)
+                if live_fb is not None and admission_id in getattr(live_fb, 'settling', {}):
+                    row = live_fb.settling[admission_id]
+                else:
+                    raise AuthorityRefusal('not_found')
+            except AuthorityRefusal:
+                raise
+            except Exception:
+                raise AuthorityRefusal('not_found')
         from gateway.owner_identity import same_owner
         if not same_owner(row['principal_id'], actor.subject) and 'session:control' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')

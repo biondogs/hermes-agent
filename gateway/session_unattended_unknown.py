@@ -38,7 +38,8 @@ def _unattended_unknown(rows, exclude_execution_ids=None):
     from gateway.session_authority import admission_row
     recs = [row for row in map(admission_row, rows) if row['status'] == 'unknown' and is_unattended(row)]
     if exclude_execution_ids:
-        recs = [r for r in recs if r.get('execution_id') not in exclude_execution_ids]
+        recs = [r for r in recs if r.get('execution_id') not in exclude_execution_ids
+               and r.get('target_session_id') not in exclude_execution_ids]
     return recs
 
 

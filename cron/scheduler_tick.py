@@ -107,30 +107,26 @@ def _tick_admitted(
         _log_tick_yield_once(f"boot={_skew[0]} disk={_skew[1]}")
         raise _sched.CronTickYielded(_skew[0], _skew[1])
 
+    # Empty-profile fast path: stat jobs.json before the flock to avoid
+    # per-profile contention for homes with no jobs, but defer the actual
+    # return until after lock-scoped maintenance (housekeeping, worktree GC,
+    # orphan sweep) has run — those must fire even when there are no jobs.
+    _empty_jobs_fast_skip = False
     try:
         from cron.jobs import _current_cron_store as _cs
         jf = _cs().jobs_file
         if not jf.exists():
+            _empty_jobs_fast_skip = True
+        else:
             try:
-                from cron.jobs import record_ticker_heartbeat as _rhb
-                _rhb(success=True)
+                import json as _js
+                raw = jf.read_text(encoding="utf-8-sig")
+                data = _js.loads(raw) if raw.strip() else {}
+                jl = data.get("jobs", data) if isinstance(data, dict) else data
+                if isinstance(jl, list) and len(jl) == 0:
+                    _empty_jobs_fast_skip = True
             except Exception:
                 pass
-            return 0
-        try:
-            import json as _js
-            raw = jf.read_text(encoding="utf-8-sig")
-            data = _js.loads(raw) if raw.strip() else {}
-            jl = data.get("jobs", data) if isinstance(data, dict) else data
-            if isinstance(jl, list) and len(jl) == 0:
-                try:
-                    from cron.jobs import record_ticker_heartbeat as _rhb2
-                    _rhb2(success=True)
-                except Exception:
-                    pass
-                return 0
-        except Exception:
-            pass
     except Exception:
         pass
     lock_fd = _acquire_tick_lock_or_degrade(_sched)
@@ -154,6 +150,15 @@ def _tick_admitted(
             _sched._maybe_run_worktree_maintenance()
         except Exception as _wt_exc:
             _sched.logger.debug("Worktree maintenance dispatch failed: %s", _wt_exc)
+
+        if _empty_jobs_fast_skip:
+            try:
+                from cron.jobs import record_ticker_heartbeat as _rhb
+                _rhb(success=True)
+            except Exception:
+                pass
+            _sched._sweep_mcp_orphans()
+            return 0
 
         due_jobs = _sched.get_due_jobs()
         _sched._sweep_stale_inflight_for_tick(due_jobs)

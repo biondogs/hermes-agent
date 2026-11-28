@@ -65,10 +65,16 @@ _process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
 _process_read_permits_ceiling = _READ_POOL_PROCESS_MAX
 
 def _profile_count_for_ceiling() -> int:
+    """Count profiles under the real Hermes home.
+
+    Resolution rule: ``get_hermes_home() / \"profiles\"`` — HERMES_HOME itself
+    (via override/env/default) is the home dir (e.g. ``/home/arch/.hermes``),
+    so profiles live directly under it, not under its parent.
+    """
     try:
         from pathlib import Path as _P
         from hermes_constants import get_hermes_home as _gh
-        d = _P(_gh()).parent / "profiles"
+        d = _P(_gh()) / "profiles"
         if d.is_dir():
             return sum(1 for x in d.iterdir() if x.is_dir())
     except Exception:
@@ -76,18 +82,26 @@ def _profile_count_for_ceiling() -> int:
     return 0
 
 def ensure_process_pool_for_profile_count(n: int | None = None) -> int:
-    global _READ_POOL_PROCESS_MAX, _process_read_permits_ceiling
+    global _READ_POOL_PROCESS_MAX, _process_read_permits, _process_read_permits_ceiling
     if n is None:
         n = _profile_count_for_ceiling()
     want = max(_READ_POOL_PROCESS_MAX_FLOOR, n * _READ_POOL_PROCESS_MAX_PER_PROFILE)
     if want <= _process_read_permits_ceiling:
         return _process_read_permits_ceiling
-    delta = want - _process_read_permits_ceiling
-    for _ in range(delta):
+    # BoundedSemaphore cannot grow past its initial bound — create a new one.
+    # Preserve outstanding permits: outstanding = ceiling - available
+    try:
+        available = _process_read_permits._value  # type: ignore[attr-defined]
+    except Exception:
+        available = 0
+    outstanding = max(0, _process_read_permits_ceiling - available)
+    new_sem = threading.BoundedSemaphore(want)
+    for _ in range(outstanding):
         try:
-            _process_read_permits.release()
-        except ValueError:
+            new_sem.acquire(blocking=False)
+        except Exception:
             break
+    _process_read_permits = new_sem
     _process_read_permits_ceiling = want
     _READ_POOL_PROCESS_MAX = want
     return want

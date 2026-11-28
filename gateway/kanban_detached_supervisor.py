@@ -328,8 +328,17 @@ def _pid_alive(pid, birth):
         proc = psutil.Process(int(pid))
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
-        if birth is not None and birth != "" and birth != _wb(proc):
-            return False
+        if birth is not None and birth != "":
+            try:
+                wb = _wb(proc)
+                # scope.json birth may be float epoch vs monotonic ticks with rounding
+                if isinstance(birth, (int, float)) or (isinstance(birth, str) and birth.replace('.','',1).isdigit()):
+                    if abs(float(birth) - float(wb)) > 1.0:
+                        return False
+                elif birth != wb:
+                    return False
+            except Exception:
+                return False
         return True
     except Exception:
         return False

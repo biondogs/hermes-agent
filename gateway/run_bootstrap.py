@@ -425,6 +425,11 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         cron_start_kwargs["profile_homes"] = lambda: _cron_tick_profile_homes(runner.config)
         # Stand down, per tick, for a profile whose OWN gateway process ticks it.
         cron_start_kwargs["profile_gate"] = _cron_profile_gate
+        try:
+            from persistence.sqlite._state.readpool import ensure_process_pool_for_profile_count
+            ensure_process_pool_for_profile_count()
+        except Exception:
+            pass
         # Per-profile adapters so each profile's cron output goes via its own bot, not the
         # default's. Absent (no multiplexed adapters), delivery for a secondary profile falls
         # back to the primary's routed adapters or fails closed — the job still FIRES.

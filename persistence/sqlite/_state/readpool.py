@@ -42,6 +42,8 @@ _READ_POOL_MAX = 8
 # degrade to their writer connection instead of opening descriptors, which is the same trade _READ_POOL_MAX
 # makes and for the same reason: a slow read path is recoverable, a process-wide EMFILE is not.
 _READ_POOL_PROCESS_MAX = 24
+_READ_POOL_PROCESS_MAX_FLOOR = 24
+_READ_POOL_PROCESS_MAX_PER_PROFILE = 4  # 68 profiles -> 272 permits
 
 # Warn past this many store holders on one file in one process (diagnostic:
 # writer connections cannot be rationed the way read connections can).
@@ -60,6 +62,35 @@ _FD_HEADROOM_RESERVE = 64
 _FD_USAGE_CACHE_SECONDS = 0.25
 
 _process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
+_process_read_permits_ceiling = _READ_POOL_PROCESS_MAX
+
+def _profile_count_for_ceiling() -> int:
+    try:
+        from pathlib import Path as _P
+        from hermes_constants import get_hermes_home as _gh
+        d = _P(_gh()).parent / "profiles"
+        if d.is_dir():
+            return sum(1 for x in d.iterdir() if x.is_dir())
+    except Exception:
+        pass
+    return 0
+
+def ensure_process_pool_for_profile_count(n: int | None = None) -> int:
+    global _READ_POOL_PROCESS_MAX, _process_read_permits_ceiling
+    if n is None:
+        n = _profile_count_for_ceiling()
+    want = max(_READ_POOL_PROCESS_MAX_FLOOR, n * _READ_POOL_PROCESS_MAX_PER_PROFILE)
+    if want <= _process_read_permits_ceiling:
+        return _process_read_permits_ceiling
+    delta = want - _process_read_permits_ceiling
+    for _ in range(delta):
+        try:
+            _process_read_permits.release()
+        except ValueError:
+            break
+    _process_read_permits_ceiling = want
+    _READ_POOL_PROCESS_MAX = want
+    return want
 
 # Read opens refused for low descriptor headroom — the only visible signal the
 # guard fires. Guarded by _read_budgets_lock.
@@ -278,11 +309,19 @@ def note_read_pool_exhausted(db_path) -> None:
             return
         _pool_exhaustion_warned_at[key] = now
         suppressed = _pool_exhaustion_suppressed.pop(key, 0)
+    gate = "per-file cap (8)"
+    try:
+        if not _fd_headroom_ok():
+            gate = "fd headroom"
+        elif _process_read_permits._value == 0:  # type: ignore[attr-defined]
+            gate = f"process-wide cap ({_READ_POOL_PROCESS_MAX})"
+    except Exception:
+        pass
     logger.warning(
-        "read pool at capacity (%d) for %s; serving this read from the locked writer connection, so it waits "
+        "read pool at capacity (%d) for %s; serving this read from the locked writer connection (%s), so it waits "
         "behind every in-flight write%s. Sustained, this means long writes or slow storage (a network "
         "filesystem) are holding readers too. Logged at most once per %.0fs per database.",
-        _READ_POOL_MAX, db_path,
+        _READ_POOL_MAX, db_path, gate,
         f" ({suppressed} more reads since the last warning)" if last is not None else "",
         _POOL_EXHAUSTION_WARN_INTERVAL_S,
     )

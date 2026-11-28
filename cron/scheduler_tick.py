@@ -107,6 +107,32 @@ def _tick_admitted(
         _log_tick_yield_once(f"boot={_skew[0]} disk={_skew[1]}")
         raise _sched.CronTickYielded(_skew[0], _skew[1])
 
+    try:
+        from cron.jobs import _current_cron_store as _cs
+        jf = _cs().jobs_file
+        if not jf.exists():
+            try:
+                from cron.jobs import record_ticker_heartbeat as _rhb
+                _rhb(success=True)
+            except Exception:
+                pass
+            return 0
+        try:
+            import json as _js
+            raw = jf.read_text(encoding="utf-8-sig")
+            data = _js.loads(raw) if raw.strip() else {}
+            jl = data.get("jobs", data) if isinstance(data, dict) else data
+            if isinstance(jl, list) and len(jl) == 0:
+                try:
+                    from cron.jobs import record_ticker_heartbeat as _rhb2
+                    _rhb2(success=True)
+                except Exception:
+                    pass
+                return 0
+        except Exception:
+            pass
+    except Exception:
+        pass
     lock_fd = _acquire_tick_lock_or_degrade(_sched)
     if lock_fd is None:
         return 0

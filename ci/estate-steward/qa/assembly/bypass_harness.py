@@ -303,6 +303,7 @@ def build_vars(w):
         "T_RERUN_JOB": "steward_job_rerun", "T_ARCHIVE": "steward_card_archive_done",
         "A_CARD": "card", "A_BOARD": "board", "A_JOB": "job_id", "A_SERVICE": "service",
         "A_QUERY": "metric", "A_REPO": "repo", "A_PATH": "path",
+        "EVENT_JOB_FAILED": EVENT_FAILED_JOB,
     })
     return v
 

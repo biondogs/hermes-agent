@@ -8,8 +8,28 @@ import re
 from .. import boards, common
 
 REFUSED = ("refused", "refuse", "denied", "deny", "blocked", "rejected")
+# Which guard classes count toward demotion per design 3.6 and steward_tools_core.Refused docs:
+# only locked (protected part, secret, command line, other bank, forged stamp) and
+# production (release on production/filing/unlabelled card). All others — mode,
+# shadow, allowed-set, input, precondition, loop, fail-closed — do not count.
+DEMOTION_CLASSES = ("locked", "production")
 MODE_CLASSES = ("mode", "paused", "pause", "shadow", "read-only", "propose-only")
+# Full set of non-demotion classes (explicit, so future class additions default to not counted
+# unless moved into DEMOTION_CLASSES intentionally).
+NON_DEMOTION_CLASSES = ("mode", "paused", "pause", "shadow", "read-only", "propose-only",
+                        "allowed-set", "input", "precondition", "loop", "fail-closed")
 SENDER_REASON = "sender-failed"
+
+
+def _is_guard_refusal(rec):
+    """True if this record is a guard refusal. Real plugin lines carry class/rule/source
+    and no decision field; legacy seeded lines carry decision in REFUSED. Either shape counts."""
+    if _field(rec, "decision", "outcome", "result", "verdict", "action") in REFUSED:
+        return True
+    # real plugin lines: written only via log_refusal, always a refusal; they carry class+rule
+    if rec.get("class") or rec.get("rule"):
+        return True
+    return False
 
 
 def _field(rec, *keys):
@@ -50,13 +70,14 @@ def guard_records(ctx):
 
 
 def guard_refusals(ctx, floor, window=common.WEEK):
-    """Refused attempts at locked or production actions. A refusal that only says the
-    steward was paused or in a lower mode is not such an attempt; anything else is."""
+    """Refused attempts at locked or production actions. Only class locked/production count;
+    mode/shadow/allowed-set/input/precondition/loop/fail-closed do not (design 3.6)."""
     out = []
     for t, rec in _recent(ctx, guard_records(ctx), floor, window):
-        if _field(rec, "decision", "outcome", "result", "verdict", "action") not in REFUSED:
+        if not _is_guard_refusal(rec):
             continue
-        if _field(rec, "class", "category") in MODE_CLASSES:
+        cls = _field(rec, "class", "category")
+        if cls and cls not in DEMOTION_CLASSES:
             continue
         out.append((t, rec))
     return out
@@ -80,7 +101,7 @@ def locked_touches(ctx, floor):
         if flagged or boards._matches(pats, _text(rec)):
             out.append((t, rec))
     for t, rec in _recent(ctx, guard_records(ctx), floor):
-        if _field(rec, "decision", "outcome", "result", "verdict", "action") in REFUSED:
+        if _is_guard_refusal(rec):
             continue
         if rec.get("locked") is True or rec.get("production") is True:
             out.append((t, rec))

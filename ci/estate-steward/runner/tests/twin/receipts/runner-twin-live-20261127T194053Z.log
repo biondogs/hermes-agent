@@ -1,0 +1,11 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261127T194053Z ===
+image: hermes-estate-twin:latest id=sha256:sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=0
+hermes-agent head=51e779ed71b6
+host-home-absent: yes
+PASS  T1 'steward pause' (fake Telegram -> listener) stops the next tool call of the running run next tool call refused after pause (mode write 0.8s after trigger; guard logged mode refusal; updated_by=operator-listener)
+PASS  T1c operator got the one-line ack through the sender path: "paused: the steward is read-only until 'steward resume'"
+PASS  T2 'steward-ctl pause' (no Telegram) stops the next tool call of the running run next tool call refused after pause (mode write 0.1s after trigger; guard logged mode refusal; updated_by=steward-ctl@hermes)
+
+3 PASS, 0 FAIL
+phase live rc=0

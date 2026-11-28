@@ -1,0 +1,7 @@
+[Unit]
+Description=estate-steward sender sweep (twin)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+ExecStart=/local/projects/software-co/.worktrees/t_d674f83d/ci/estate-steward/runner/systemd/twin/run.sh sender

@@ -1,0 +1,16 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261127T193256Z ===
+image: hermes-estate-twin:latest id=sha256:sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=0
+hermes-agent head=51e779ed71b6
+host-home-absent: yes
+PASS  T3a quiet hours hold the veto notice and pass the repair in its own message
+PASS  T3b the held notice goes out in the 07:00 batch (one batched message)
+PASS  T5a failing server -> sender-failed record (error, no accepted_at): {'id': 'msg-20261127193257-7255', 'kind': 'repair', 'notices': ['rp-t5'], 'error': 'telegram sendMessage: HTTP 500', 'at': '2026-11-27T19:32:57Z'}
+PASS  T5b retry after recovery records accepted_at (collector window closes)
+PASS  T4a hung run stopped at its limit (3.1s, lock released, heartbeat written)
+PASS  T4b the next run starts normally after the kill
+PASS  T6 message from another chat id ignored (no mode write, no ack, no note)
+PASS  T7 token-shaped message dropped unsaved (state folder searched) and answered: 'not stored: that looked like a key or token. It was not saved anywhere; please change that key.'
+
+8 PASS, 0 FAIL
+phase quick rc=0

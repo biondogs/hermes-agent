@@ -1,0 +1,12 @@
+{
+  "_comment": "launcher defaults for the estate steward; env STEWARD_HERMES_CMD / STEWARD_RUN_LIMIT_S / STEWARD_PROMPT / STEWARD_HERMES_HOME override these",
+  "hermes_cmd": ["hermes"],
+  "steward_home": "",
+  "prompt": "Steward sweep: read control/events.jsonl and out/, work through the waiting events under your current mode and rung.",
+  "run_limit_s": 900,
+  "kill_grace_s": 5,
+  "stop_settle_s": 30,
+  "launcher_dir": "",
+  "job_records_dir": "",
+  "launch_env": {}
+}

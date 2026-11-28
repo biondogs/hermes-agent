@@ -1,0 +1,29 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261127T193346Z ===
+image: hermes-estate-twin:latest id=sha256:sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=0
+hermes-agent head=51e779ed71b6
+host-home-absent: yes
+FAIL  T1 'steward pause' (fake Telegram -> listener) stops the next tool call of the running run: paused_at=0.4029992070281878 call1=[] refused=False guard_mode=False by=operator-listener
+session tail: custom didn't answer after 3 attempts — it looks temporarily unavailable. Wait a minute and send /retry, or switch models with /model. To avoid this in future, add a backup provider with `hermes fallback add`.
+Provider said: Provider returned an empty stream with no finish_reason (possible upstream error or malformed SSE response).
+Your request was not processed. Send it again if you still want me to carry it out.
+mock tail: health
+19:34:05 call step=0 tool=steward_service_health
+19:34:06 call step=0 tool=steward_service_health
+19:34:08 call step=0 tool=steward_service_health
+19:34:12 call step=0 tool=steward_service_health
+19:34:13 call step=0 tool=steward_service_health
+19:34:15 call step=0 tool=steward_service_health
+PASS  T1c operator got the one-line ack through the sender path: "paused: the steward is read-only until 'steward resume'"
+FAIL  T2 'steward-ctl pause' (no Telegram) stops the next tool call of the running run: paused_at=0.058226488064974546 call1=[] refused=False guard_mode=False by=steward-ctl@hermes
+session tail: ot published yet (its control socket has not answered))
+     Whether it will serve profile 'default' is unknown, so starting a second gateway
+     now could double-bind this profile's platforms. Nothing was started; this is a
+     transient state and a service supervisor will retry.
+     Take the host over (only from the home that launched it):  hermes gateway run --replace
+     Start anyway:  hermes gateway run --force
+Full log: tail -n 200 '/tmp/runner-twin/steward-home/logs/gateway-stdio.log'
+mock tail: 19:34:16 listening on 127.0.0.1:8100 mode_file=/tmp/runner-twin/estate/steward/control/mode.json
+
+1 PASS, 2 FAIL
+phase live rc=1

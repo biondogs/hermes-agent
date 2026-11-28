@@ -146,6 +146,8 @@ _PERSISTENCE_CAUSE_BY_PHRASE = (
     (("locked", "busy"), "locked"),
     # A flush rejected by the session-row FK: the row was removed under a live agent (#123583).
     (("foreign key constraint failed",), "session_row_missing"),
+    # Worker-owned persistence (outbox, RPC, lease): not a provider/model failure.
+    (("workerpersistenceerror", "pending_receipt", "stale_epoch", "worker_persistence"), "worker_persistence"),
 )
 
 

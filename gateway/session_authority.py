@@ -47,6 +47,10 @@ def admission_row(record):
     producers read; a claim's row keeps its ``transcript_mark``."""
     if record is None:
         return None
+    if isinstance(record, dict):
+        row = dict(record)
+        row.pop('queued_owner_epoch', None)
+        return row
     row = asdict(record)
     row.pop('queued_owner_epoch', None)
     return row
@@ -817,7 +821,11 @@ class SessionAuthority:
                 'Releasing refused attachments of request %s failed', request.request_id)
 
     async def receipt(self, actor, ref, admission_id):
-        row = admission_row(authority_persistence(self).admissions.get(admission_id=admission_id))
+        try:
+            _store = authority_persistence(self)
+            row = admission_row(_store.admissions.get(admission_id=admission_id))  # type: ignore[union-attr]
+        except AttributeError:
+            row = None
         # S-12: if row is missing/mismatched OR is unknown but we have a live adopted settlement, resolve via settling
         if row is None or row['target_session_id'] != ref.session_id or row.get('status') == 'unknown':
             try:

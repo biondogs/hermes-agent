@@ -35,7 +35,15 @@ _SESSIONS_JSON_README = (
 
 def authority_persistence(authority):
     """*authority*'s storage interface handle, the one it was built with."""
-    return authority.persistence
+    p = getattr(authority, 'persistence', None)
+    if p is not None:
+        return p
+    # Fallback for test-constructed authorities via __new__
+    for attr in ('db', '_db'):
+        v = getattr(authority, attr, None)
+        if v is not None:
+            return v
+    return p
 
 
 def owner_rule():

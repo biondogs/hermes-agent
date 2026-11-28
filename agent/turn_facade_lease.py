@@ -229,12 +229,13 @@ class DurableTurnLease:
             return self._stop_on_exhausted_authority()
         patience_s = min(_REFRESH_WRITE_PATIENCE_S, patience)
         try:
+            persistence = getattr(self, 'persistence', None)
             if (
-                self.persistence.coordination.refresh_turn_lease(
+                persistence.coordination.refresh_turn_lease(
                     session_id=self._current_session_id(), holder=self.holder,
                     ttl_seconds=LEASE_TTL_SECONDS, patience_s=patience_s,
                 )
-                if self.persistence is not None else
+                if persistence is not None else
                 self.db.refresh_session_turn_lease(
                     self._current_session_id(), self.holder, ttl_seconds=LEASE_TTL_SECONDS, patience_s=patience_s,
                 )
@@ -265,12 +266,21 @@ class DurableTurnLease:
                                 store.adopt(scope['epoch'])
                             except Exception:
                                 pass
-                        # Retry with refreshed epoch
+                        # Retry with refreshed epoch — use same backend as initial call
                         try:
-                            if self.db.refresh_session_turn_lease(
-                                self._current_session_id(), self.holder, ttl_seconds=LEASE_TTL_SECONDS,
-                                patience_s=min(_REFRESH_WRITE_PATIENCE_S, patience),
-                            ):
+                            retry_persistence = getattr(self, 'persistence', None)
+                            if retry_persistence is not None:
+                                ok = retry_persistence.coordination.refresh_turn_lease(
+                                    session_id=self._current_session_id(), holder=self.holder,
+                                    ttl_seconds=LEASE_TTL_SECONDS,
+                                    patience_s=min(_REFRESH_WRITE_PATIENCE_S, patience),
+                                )
+                            else:
+                                ok = self.db.refresh_session_turn_lease(
+                                    self._current_session_id(), self.holder, ttl_seconds=LEASE_TTL_SECONDS,
+                                    patience_s=min(_REFRESH_WRITE_PATIENCE_S, patience),
+                                )
+                            if ok:
                                 self._authority_deadline = started + LEASE_TTL_SECONDS
                                 return None
                         except Exception:

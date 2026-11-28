@@ -80,7 +80,7 @@ _TERMINAL_TURN_EXIT_PREFIXES = ("max_iterations_reached",)
 # Persistence failures that must NOT be retried as provider failures: the
 # adopted worker's stale_epoch is an epoch-refresh problem, not a transient
 # provider outage. Retrying the turn without fixing the epoch just exits 1.
-_PERSISTENCE_NON_RETRYABLE_SUBSTRINGS = ("stale_epoch", "stale_generation")
+_PERSISTENCE_NON_RETRYABLE_SUBSTRINGS = ("stale_epoch", "stale_generation", "pending_receipt", "WorkerPersistenceError")
 
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 

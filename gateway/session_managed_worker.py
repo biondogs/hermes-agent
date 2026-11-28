@@ -170,7 +170,7 @@ class ManagedWorker:
     control_socket = None
     execution_id = None
 
-    def attach_socket(self, path, scope):
+    def attach_socket(self, path, scope, serving_epoch=None):
         """Dial the worker's control socket and move the framing channel onto it (the pipes stay
         referenced but inert). The first frame re-admits this owner to the worker."""
         import socket
@@ -184,8 +184,9 @@ class ManagedWorker:
         self.process.stdout = sock.makefile('rb')
         self.execution_id = scope['execution_id']
         _kanban_detached_execution_ids.add(self.execution_id)
+        epoch = serving_epoch if isinstance(serving_epoch, int) else scope['epoch']
         self.send({'type': 'reconnect', 'execution_id': scope['execution_id'], 'generation': scope['generation'],
-                   'owner_epoch': scope['epoch']})
+                   'owner_epoch': epoch})
 
     def __init__(self, process):
         self.process = process

@@ -1295,3 +1295,163 @@ def test_v20_adopt_wiring_serving_authority():
     finally:
         mod._reattach_worker = orig_reattach
         mod._replay_admission_for_scope = orig_replay
+
+# ─── v21 discriminators: S-18a sender epoch (a), S-18b pending_receipt classification (b), lease retry (c) ───
+
+def test_v21_sender_uses_serving_epoch():
+    """v21 S-18a: reconnect frame's owner_epoch must equal successor serving authority's current epoch, not disk epoch."""
+    import socket, tempfile, threading, time, os, json, queue
+    from pathlib import Path as _P
+    from unittest.mock import Mock, patch as _patch
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from gateway.session_managed_worker import ManagedWorker
+        from gateway.kanban_detached_supervisor import adopt_detached_kanban_workers, _resolve_homes
+        import gateway.kanban_detached_supervisor as mod
+        td = _P(tempfile.mkdtemp())
+        try:
+            # scope.json has old epoch 2, serving authority has epoch 5
+            disk_epoch = 2
+            serving_epoch = 5
+            sock_path = td / "worker-outboxes" / "admission-worker-v21frame" / "control.sock"
+            sock_path.parent.mkdir(parents=True)
+            scope_doc = {
+                "execution_id": "admission-worker:v21frame", "session_id": "local-v21frame-sess",
+                "generation": 1, "epoch": disk_epoch, "pid": os.getpid(),
+                "kanban": {"task_id": "t_v21frame", "db": "/tmp/fake.db", "claim_lock": "lock1", "run_id": 1},
+            }
+            (sock_path.parent / "scope.json").write_text(json.dumps(scope_doc))
+            # listener to capture reconnect frame
+            received = {}
+            ready = threading.Event()
+            def server():
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(str(sock_path))
+                srv.listen(1)
+                ready.set()
+                srv.settimeout(5)
+                try:
+                    conn, _ = srv.accept()
+                    conn.settimeout(3)
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    received["raw"] = buf
+                    conn.close()
+                except Exception:
+                    pass
+                finally:
+                    srv.close()
+            th = threading.Thread(target=server, daemon=True)
+            th.start()
+            ready.wait(timeout=3)
+            # Build serving authority with epoch=5
+            import types
+            serving = types.SimpleNamespace(sessions={}, db=object(), profile_id="test", epoch=serving_epoch, _managed_workers={})
+            with _patch.object(mod, '_find_task_for_scope', return_value={'pid': os.getpid(), 'birth': None, 'generation': 1, 'owner_epoch': disk_epoch, 'execution_id': 'admission-worker:v21frame', 'session_id': 'local-v21frame-sess'}), \
+                 _patch.object(mod, '_pid_alive', return_value=True), \
+                 _patch.object(mod, '_resolve_homes', return_value=[td]), \
+                 _patch.object(mod, '_resolve_serving_authority', return_value=serving), \
+                 _patch.object(mod, '_replay_admission_for_scope', return_value=None):
+                n = mod.adopt_detached_kanban_workers(serving)
+                assert n == 1, f"adopt should succeed, got {n}"
+            th.join(timeout=3)
+            raw = received.get("raw", b"")
+            assert raw, "must have received reconnect frame"
+            frame = json.loads(raw.decode().strip().split("\n")[0])
+            assert frame.get("type") == "reconnect", f"must be reconnect, got {frame}"
+            assert frame["owner_epoch"] == serving_epoch, f"owner_epoch must be serving epoch {serving_epoch}, got {frame['owner_epoch']} (disk was {disk_epoch})"
+            assert frame["owner_epoch"] != disk_epoch, "must NOT be disk epoch"
+        finally:
+            import shutil
+            shutil.rmtree(str(td), ignore_errors=True)
+    finally:
+        _guard.HomeIOGuard.check = _orig
+
+def test_v21_pending_receipt_not_provider_failure():
+    """v21 S-18b: pending_receipt WorkerPersistenceError must NOT be retried as provider failure."""
+    from agent.kanban_turn_recovery import should_recover_turn
+    import os
+    os.environ['HERMES_KANBAN_TASK'] = 't_test_v21b'
+    os.environ['HERMES_KANBAN_TURN_RECOVERY'] = '3'
+    try:
+        # Live shape: failure surfaced as pending_receipt / pending_tool_result after persist wedge
+        result = {
+            'failed': True, 'failure_retryable': True,
+            'failure_reason': 'pending_receipt', 'error': 'WorkerPersistenceError: pending_receipt',
+            'turn_exit_reason': 'pending_tool_result',
+        }
+        assert should_recover_turn(result, attempt=0, task_id='t_test_v21b') is False, \
+            "pending_receipt persist failure must NOT be retried as provider failure"
+        # Also the wedge string WorkerPersistenceError alone
+        result2 = {
+            'failed': True, 'failure_retryable': True,
+            'failure_reason': 'WorkerPersistenceError', 'error': 'WorkerPersistenceError: pending_receipt',
+        }
+        assert should_recover_turn(result2, attempt=0, task_id='t_test_v21b') is False
+        # Existing v20 case still blocked
+        result3 = {
+            'failed': True, 'failure_retryable': True,
+            'failure_reason': 'session_persistence_failed:stale_epoch', 'error': 'stale_epoch',
+            'turn_exit_reason': 'session_persistence_failed',
+        }
+        assert should_recover_turn(result3, attempt=0, task_id='t_test_v21b') is False
+        # Normal provider failure still retryable
+        result4 = {'failed': True, 'failure_retryable': True, 'failure_reason': 'timeout', 'error': 'timeout'}
+        assert should_recover_turn(result4, attempt=0, task_id='t_test_v21b') is True
+    finally:
+        os.environ.pop('HERMES_KANBAN_TASK', None)
+        os.environ.pop('HERMES_KANBAN_TURN_RECOVERY', None)
+
+def test_v21_lease_stale_epoch_retry_no_interrupt():
+    """v21 lease discriminator: refresh_tick with stale_epoch then retry success must NOT interrupt."""
+    import types, threading
+    from unittest.mock import Mock, MagicMock
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from agent.turn_facade_lease import DurableTurnLease
+        # Fake store with adopt + scope epoch
+        class FakeStore:
+            def __init__(self):
+                self.scope = {'epoch': 2}
+                self.adopt_calls = []
+            def adopt(self, epoch):
+                self.adopt_calls.append(epoch)
+                self.scope['epoch'] = epoch
+        store = FakeStore()
+        fake_agent = types.SimpleNamespace(_session_db=store)
+        # Fake DB: first refresh raises stale_epoch, second succeeds
+        call_count = [0]
+        def fake_refresh(sid, holder, ttl_seconds=None, patience_s=None):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                raise RuntimeError("stale_epoch")
+            return True
+        fake_db = Mock()
+        fake_db.refresh_session_turn_lease = fake_refresh
+        lease = DurableTurnLease.__new__(DurableTurnLease)
+        lease.db = fake_db
+        lease.agent = fake_agent
+        lease.stop = Mock(is_set=lambda: False)
+        lease._current_session_id = Mock(return_value="sess-test")
+        lease.holder = "holder-test"
+        lease._authority_deadline = __import__('time').time() + 300
+        lease.refresh_interval = 60.0
+        lease._interrupt_turn = Mock()
+        # Patch time.time for deadline check
+        result = lease.refresh_tick()
+        # Must NOT have interrupted
+        lease._interrupt_turn.assert_not_called()
+        # Adopt should have been called with scope epoch
+        assert store.adopt_calls == [2], f"store.adopt must be called, got {store.adopt_calls}"
+        # Second refresh should have been attempted
+        assert call_count[0] == 2, f"must retry refresh, got {call_count[0]} calls"
+    finally:
+        _guard.HomeIOGuard.check = _orig

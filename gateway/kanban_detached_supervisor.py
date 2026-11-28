@@ -282,7 +282,8 @@ def _reattach_worker(authority, sock_path, scope, pid, birth):
                 os.kill(self.pid, _sig.SIGTERM)
     proxy = _Proxy(pid, sock_path)
     handle = ManagedWorker(proxy)
-    handle.attach_socket(sock_path, scope)
+    serving_epoch = getattr(authority, 'epoch', None)
+    handle.attach_socket(sock_path, scope, serving_epoch=serving_epoch)
     # Register under authority._managed_workers keyed by session_id or execution_id
     workers = getattr(authority, "_managed_workers", None)
     if workers is None:

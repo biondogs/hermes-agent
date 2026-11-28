@@ -1,0 +1,11 @@
+................................/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/collector/tests/test_control.py:127: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/collector-test-5b0h1r9n/home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  before = open(self.mode_file).read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/collector/tests/test_control.py:129: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/collector-test-5b0h1r9n/home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertEqual(open(self.mode_file).read(), before)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+................................................
+----------------------------------------------------------------------
+Ran 80 tests in 11.768s
+
+OK

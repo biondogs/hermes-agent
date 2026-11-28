@@ -1,0 +1,29 @@
+............../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_digest.py:166: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-4gevpvll/home/steward/out/notify/digest-2026-11-28.json' mode='r' encoding='UTF-8'>
+  notice = json.load(open(os.path.join(self.paths.notify, "digest-2026-11-28.json")))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_digest.py:168: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-4gevpvll/home/steward/out/digests/2026-11-28.md' mode='r' encoding='UTF-8'>
+  filed = open(os.path.join(self.paths.digests, "2026-11-28.md")).read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+................................/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_scorecard.py:158: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-0nzxqkic/home/steward/control/scorecard.json' mode='r' encoding='UTF-8'>
+  card = json.load(open(self.paths.scorecard))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+........../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_scorecard.py:209: ResourceWarning: unclosed file <_io.TextIOWrapper name='/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/baseline.json' mode='r' encoding='UTF-8'>
+  sc = scorecard.compute(self.paths, NOW, json.load(open(scorecard.DEFAULT_BASELINE)))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_scorecard.py:204: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-ashha5bi/home/steward/control/scorecard.json' mode='r' encoding='UTF-8'>
+  card = json.load(open(self.paths.scorecard))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+./local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_scorecard.py:181: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-1omo1tft/home/steward/control/scorecard.json' mode='r' encoding='UTF-8'>
+  card = json.load(open(self.paths.scorecard))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_scorecard.py:188: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-1omo1tft/home/steward/out/reports/scorecard-2026-W48.md' mode='r' encoding='UTF-8'>
+  md = open(res["md"]).read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/digest/tests/test_scorecard.py:192: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/digest-test-1omo1tft/home/steward/out/reports/scorecard-2026-W48.html' mode='r' encoding='UTF-8'>
+  page = open(res["html"]).read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.
+----------------------------------------------------------------------
+Ran 60 tests in 0.114s
+
+OK

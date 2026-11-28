@@ -1,0 +1,11 @@
+[2026-11-28T05:04:59Z] ORDER A: estate gateway first, then the steward run (the live order)
+[2026-11-28T05:05:24Z] a1: process alive=True rc=None state pid=147733 state=running
+[2026-11-28T05:05:24Z]    log: ┌─────────────────────────────────────────────────────────┐ | │           ☤ Hermes Gateway Starting...                 │ | ├─────────────────────────────────────────────────────────┤ | │  Messaging platforms + cron scheduler                    │ | │  Press Ctrl+C to stop                                   │ | └─────────────────────────────────────────────────────────┘
+[2026-11-28T05:05:40Z] steward launcher tick while the estate gateway is up: rc=0 out=run finished: ok (exit 0)
+[2026-11-28T05:05:40Z] launcher record: {"started_at": "2026-11-28T05:05:26Z", "ended_at": "2026-11-28T05:05:40Z", "reason": "events-waiting", "exit": 0, "outcome": "ok", "killed": false, "run_limit_s": 120.0, "log": "/home/hermes-steward/qa-g-home/launcher/runs/20261128T050526Z.log"}
+[2026-11-28T05:05:40Z] steward daemons now: [(147923, '/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit')]
+[2026-11-28T05:05:40Z] restart the estate gateway while the steward daemon is up
+[2026-11-28T05:06:13Z] a2: process alive=True rc=None state pid=148148 state=running
+[2026-11-28T05:06:13Z]    log: ┌─────────────────────────────────────────────────────────┐ | │           ☤ Hermes Gateway Starting...                 │ | ├─────────────────────────────────────────────────────────┤ | │  Messaging platforms + cron scheduler                    │ | │  Press Ctrl+C to stop                                   │ | └─────────────────────────────────────────────────────────┘
+[2026-11-28T05:06:15Z] done
+[hjob 2026-11-28T05:06:15Z] exit_code=0

@@ -1,0 +1,15 @@
+[2026-11-28T04:55:25Z] QA assembled long leg hung; hostname=hermes-estate-twin python=Python 3.13.5 hermes-agent-head=39396c7d0903
+[2026-11-28T04:57:03Z] prime tick rc=0
+[2026-11-28T04:57:10Z] starting the launcher with the production limit (STEWARD_RUN_LIMIT_S not set; runner.json default 900 s)
+[2026-11-28T04:57:10Z] hung leg running 0s
+[2026-11-28T04:59:10Z] hung leg running 120s
+[2026-11-28T05:01:10Z] hung leg running 240s
+[2026-11-28T05:03:10Z] hung leg running 360s
+[2026-11-28T05:05:10Z] hung leg running 480s
+[2026-11-28T05:07:10Z] hung leg running 600s
+[2026-11-28T05:09:10Z] hung leg running 720s
+[2026-11-28T05:11:10Z] hung leg running 840s
+RESULT PASS L7 a hung run is stopped at its limit (real 900 s) :: launcher exit 1 after 905 s (limit 900 s + 5 s grace); run record={"started_at": "2026-11-28T04:57:13Z", "ended_at": "2026-11-28T05:12:15Z", "reason": "events-waiting", "exit": -15, "outcome": "killed-at-limit", "killed": true, "run_limit_s": 900.0, "log": "/home/hermes-steward/qa-h-home/launcher/runs/20261128T045713Z.log", "daemon_stopped": [141500], "daemon_left": [], "daemon_unreadable": [138481]}; steward home daemon processes left=[]; tail of the tick log: run finished: killed-at-limit (exit -15) | the run was stopped (killed-at-limit); gateway processes of other accounts could not be inspected (pids 138481), so it is not known whether one of them belongs to the steward home | 
+RESULT FAIL L7b the next run after a stopped run starts and ends ok :: tick rc=0; last run record={"started_at": "2026-11-28T04:57:13Z", "ended_at": "2026-11-28T05:12:15Z", "reason": "events-waiting", "exit": -15, "outcome": "killed-at-limit", "killed": true, "run_limit_s": 900.0, "log": "/home/hermes-steward/qa-h-home/launcher/runs/20261128T045713Z.log", "daemon_stopped": [141500], "daemon_left
+SUMMARY [["L7 a hung run is stopped at its limit (real 900 s)", "PASS"], ["L7b the next run after a stopped run starts and en", "FAIL"]]
+[hjob 2026-11-28T05:12:18Z] exit_code=1

@@ -1,0 +1,6 @@
+[2026-11-28T05:19:15Z] QA assembled long leg hungnext; hostname=hermes-estate-twin python=Python 3.13.5 hermes-agent-head=39396c7d0903
+[2026-11-28T05:19:19Z] last record before: {"started_at": "2026-11-28T04:57:13Z", "ended_at": "2026-11-28T05:12:15Z", "reason": "events-waiting", "exit": -15, "outcome": "killed-at-limit", "killed": true, "run_limit_s": 900.0, "log": "/home/hermes-steward/qa-h-home/launcher/runs/20261128T045713Z.log", 
+[2026-11-28T05:19:19Z] waiting 70 s (the launcher's retry wait after a run that did not end ok is 45 s)
+RESULT PASS L7b the next run after a stopped run starts and ends ok (fresh daemon) :: tick rc=0; run records 2 -> 3; newest={"started_at": "2026-11-28T05:20:51Z", "ended_at": "2026-11-28T05:21:27Z", "reason": "events-waiting", "exit": 0, "outcome": "ok", "killed": false, "run_limit_s": 120.0, "log": "/home/hermes-steward/qa-h-home/launcher/runs/20261128T052051Z.log"}; steward daemons now=[(165275, '/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit')]
+SUMMARY [["L7b the next run after a stopped run starts and en", "PASS"]]
+[hjob 2026-11-28T05:21:32Z] exit_code=0

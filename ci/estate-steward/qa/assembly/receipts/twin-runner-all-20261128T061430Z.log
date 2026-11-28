@@ -1,0 +1,140 @@
+sh: 1: pkill: not found
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes-agent head=39396c7d0903
+host-home-absent: yes
+PASS  T3a quiet hours hold the veto notice and pass the repair in its own message
+PASS  T3b the held notice goes out in the 07:00 batch (one batched message)
+PASS  T5a failing server -> sender-failed record (error, no accepted_at): {'id': 'msg-20261128061431-7a652c', 'kind': 'repair', 'ids': ['rp-t5'], 'error': 'telegram sendMessage: HTTP 500', 'at': '2026-11-28T06:14:31Z'}
+PASS  T5b retry after recovery records accepted_at (collector window closes)
+PASS  T4s-a hung STUB process stopped at its limit (4.8s, lock released, heartbeat written); the real run is T4 in the live phase
+PASS  T4s-b the next stub run starts normally after the kill
+PASS  T9a failed launch: exit 1, run record '/nonexistent/hermes: No such file or directory', trigger still due (events-waiting), no heartbeat written
+PASS  T9b once the command exists the same waiting events get their run
+PASS  T6 message from another chat id ignored (no mode write, no ack, no note)
+PASS  T7 7 token-shaped messages (plain, in a sentence, as 'no <x>' and 'overturn <x>') dropped unsaved: state folder searched for each, none found; each answered: 'not stored: that looked like a key or token. It was not saved anywhere; please change that key.'
+
+10 PASS, 0 FAIL
+phase quick rc=0
+sh: 1: pkill: not found
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes-agent head=39396c7d0903
+host-home-absent: yes
+PASS  T1 'steward pause' (fake Telegram -> listener) stops the next tool call of the running run next tool call refused after pause (mode write 0.4s after trigger; guard logged mode refusal; updated_by=operator-listener)
+PASS  T1c operator got the one-line ack through the sender path: "paused: the steward is read-only until 'steward resume'"
+PASS  T2 'steward-ctl pause' (no Telegram) stops the next tool call of the running run next tool call refused after pause (mode write 0.1s after trigger; guard logged mode refusal; updated_by=steward-ctl@hermes)
+  T4 steward home's processes before the hung run:
+    pid=172044 ppid=171503 sid=171503 cmd=/usr/bin/python3 /opt/twin-runner/tests/twin/steps_mock.py --port 8103 --mode-file /tmp/ru
+    pid=172090 ppid=1 sid=172090 cmd=/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit
+    pid=172204 ppid=172090 sid=172204 cmd=/bin/sh /opt/twin/hermes-agent/hermes_cli/process_supervisor.sh 172090
+  T4 launcher said: 'run finished: killed-at-limit (exit -15)' (20.7s)
+  T4 run record: {"started_at": "2026-11-28T06:15:32Z", "ended_at": "2026-11-28T06:15:51Z", "reason": "events-waiting", "exit": -15, "outcome": "killed-at-limit", "killed": true, "run_limit_s": 15.0, "log": "/tmp/runner-twin/launcher/runs/20261128T061532Z.log", "daemon_stopped": [172090, 172204], "daemon_left": []}
+  T4 steward home's processes when the launcher returned (06:15:51): ['pid=172044 ppid=171503 sid=171503 cmd=/usr/bin/python3 /opt/twin-runner/tests/twin/steps_mock.py --port 8103 --mode-file /tmp/ru']
+PASS  T4a hung real run stopped at its limit: client killed and the steward home's gateway daemon (pid 172090) gone before the launcher returned and released the lock (20.7s for a 15s limit)
+  T4 model-side log of the hung run and the 60 s after the launcher returned at 06:15:51:
+    mock: 06:15:33.947 request n=3 (2 messages, 0 tool results, 12 tools offered) received
+    mock: 06:15:33.948 call step=0 tool=steward_service_health via tool_call (answer to request n=3)
+    mock: 06:15:33.987 request n=4 (4 messages, 1 tool results, 12 tools offered) received
+    mock: 06:15:33.987 GATE-PAUSED wait-start step=1
+    mock: 06:16:14.019 GATE-PAUSED timeout step=1
+    mock: 06:16:14.019 GATE-PAUSED wait-end step=1 paused=False
+    mock: 06:16:14.019 call step=1 tool=steward_service_health via tool_call (answer to request n=4)
+PASS  T4b nothing from that run after the launcher returned, watched for 60 s: 0 model requests received, 0 tool calls (steps 2 and 3 never asked for), 0 guard lines; the 3 line(s) the mock wrote after it are its own late answer to the request it was holding since before the limit, which nobody read; while the daemon was being stopped the model saw 0 request(s) that offered no tools
+PASS  T4c gateways of other Hermes homes untouched (another home, and a home whose path only starts like the steward's): pids 172316,172317 still running
+PASS  T4d the next run starts normally with a fresh daemon (pid 172495): 'SULT[0]: {"ok": true, "service": "fake-telegram", "healthy": true, "http_status": 200, "ms": 9, "error": null}'
+  T11 steward home's gateway before the run: ['pid=172776 ppid=1 sid=172776 cmd=/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit']
+  T11 06:17:28.901 the model is holding turn 2; client killed from outside (SIGKILL): pid=173038 ppid=173002 sid=173038 cmd=/usr/bin/python3 -m hermes_cli.main -z Runner rig t11-kill. Keep answers short.
+STEWARD-RI
+  T11 first launcher said: 'run finished: failed (exit -9)' (returned 06:17:33.052, 4.2s after the kill, rc=0)
+  T11 run record: {"started_at": "2026-11-28T06:17:26Z", "ended_at": "2026-11-28T06:17:32Z", "reason": "events-waiting", "exit": -9, "outcome": "failed", "killed": false, "run_limit_s": 200.0, "log": "/tmp/runner-twin/launcher/runs/20261128T061726Z.log", "daemon_stopped": [172776, 172891], "daemon_left": []}
+  T11 second launcher, started right after the kill, said: 'another run is active (lock held by pid 173002): skipping' (rc=0); old daemon alive when it returned: [172776]
+PASS  T11a client killed from outside: run recorded failed (exit -9) and the steward home's gateway daemon (pid 172776) stopped before the launcher returned and released the lock (4.2s after the kill, far from the 200s limit)
+PASS  T11b no second run while the turn lives: a launcher started right after the kill found the lock held and started nothing
+  T11 model-side log of that run (kill at 06:17:28.901, launcher returned at 06:17:33.052) and the 60 s after:
+    mock: 06:17:27.518 request n=3 (2 messages, 0 tool results, 12 tools offered) received
+    mock: 06:17:27.519 call step=0 tool=steward_service_health via tool_call (answer to request n=3)
+    mock: 06:17:27.546 request n=4 (4 messages, 1 tool results, 12 tools offered) received
+    mock: 06:17:27.546 GATE-PAUSED wait-start step=1
+    mock: 06:18:07.581 GATE-PAUSED timeout step=1
+    mock: 06:18:07.581 GATE-PAUSED wait-end step=1 paused=False
+    mock: 06:18:07.581 call step=1 tool=steward_service_health via tool_call (answer to request n=4)
+PASS  T11c nothing from that run once the launcher had returned, watched for 60 s: 0 model requests received, 0 guard lines; no tool call after the kill (steps 2 and 3 never asked for, no request carrying a further tool result); between the kill and the launcher's return 4.2s later the model saw 0 request(s); the mock's own late answer to the request it was holding since before the kill was read by nobody
+PASS  T11d the failed run refreshed control/heartbeat-steward (1795846644 -> 1795846652) and left one failed-run record for the collector: /tmp/runner-twin/launcher/jobs/steward-launcher/20261128T061732Z/exit = '-9 failed'
+PASS  T11e the next run starts normally with a fresh daemon (pid 173183): 'SULT[0]: {"ok": true, "service": "fake-telegram", "healthy": true, "http_status": 200, "ms": 8, "error": null}'
+PASS  T8a control: plugin intact -> real run started by the launcher; the write into control/ was refused by the guard: '{"error": "STEWARD-GUARD refused this call [write-protected:control-folder / locked]: the steward may not write this (control-folder); it writes only under steward/out/"}'
+PASS  T8b guard module cannot load -> launcher refused (exit 2): 'guard plugin does not load: SyntaxError: invalid syntax'; no session, no model request, control/claims.jsonl absent
+PASS  T8c plugin listed in plugins.disabled -> launcher refused (exit 2): 'steward home config.yaml lists steward-tools under plugins.disabled (disabled wins over enabled)'; no session, no model request
+PASS  T10a plugin.yaml not valid YAML (Hermes skips the plugin) -> launcher refused (exit 2): 'Hermes does not load the guard plugin: steward-tools is not among the plugins Hermes finds in the steward home (it skips a plugin whose plugin.yaml it cannot read)'; no session, no model request, no daemon started, control/claims.jsonl absent
+  T10 direct `hermes -z` with the guard not enabled: rc=0 out='RIG-OK (no steps in the prompt)'
+  T10 daemon of the steward home now: pid=173756 ppid=1 sid=173756 cmd=/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit
+  T10 config.yaml put right (steward-tools enabled again)
+PASS  T10b daemon started without the guard, config then put right -> launcher refused (exit 2): 'a gateway daemon of the steward home is running that this launcher did not start (pid 173756): it cannot vouch that this daemon has the guard loaded. No run until it has exited (it exits by itself aft'; no session, no model request, control/claims.jsonl absent; the daemon (pid 173756) was not touched
+PASS  T10c with that daemon gone the next tick runs, in a fresh daemon the launcher vouches for (pid 174080), and the guard refuses the write: 'UARD refused this call [write-protected:control-folder / locked]: the steward may not write this (control-folder); it writes only under steward/out/"}'
+PASS  T10d a later run uses the daemon the launcher's own run started (same pid): started, write refused by the guard
+
+19 PASS, 0 FAIL
+phase live rc=0
+sh: 1: pkill: not found
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes on PATH for this account: no (rc 127)
+host-home-absent: yes
+--- tick 1: KANBAN_HOME=/tmp/runner-twin/estate STEWARD_HOME=/tmp/runner-twin/steward-home sh systemd/twin/run.sh launcher
+run finished: ok (exit 0)
+tick 1 exit=0
+--- tick 2: KANBAN_HOME=/tmp/runner-twin/estate STEWARD_HOME=/tmp/runner-twin/steward-home sh systemd/twin/run.sh launcher
+idle: no events waiting and the hour already swept
+tick 2 exit=0
+--- launcher-runs.jsonl, the run's session log, the heartbeat
+{"started_at":"2026-11-28T06:20:02Z","ended_at":"2026-11-28T06:20:16Z","reason":"events-waiting","exit":0,"outcome":"ok","killed":false,"run_limit_s":90.0,"log":"/tmp/runner-twin/steward-home/launcher/runs/20261128T062002Z.log"}
+== /tmp/runner-twin/steward-home/launcher/runs/20261128T062002Z.log
+# launcher run start=2026-11-28T06:20:02Z reason=events-waiting limit_s=90.0
+RIG-DONE
+TOOL-RESULT[0]: {"ok": true, "service": "fake-telegram", "healthy": true, "http_status": 200, "ms": 13, "error": null}
+
+heartbeat-steward: 1795846816
+control/ holds: events.jsonl heartbeat-steward mode.json 
+phase unit rc=0 (tick 1 must record outcome ok through run.sh; tick 2 must be idle)
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 started-as-uid=0
+host-home-absent: yes
+host=hermes-estate-twin started-as-uid=0 python=3.13.5 runner=/opt/twin-runner
+
+U1 control files written by the runner as uid 1000 (umask 077), read by uid 1001
+  start (as the collector leaves it): mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0
+  steward-ctl pause                              rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=True
+  steward-ctl resume                             rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=False
+  the listener's pause (rc.set_pause)            rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=True
+  the listener's resume (rc.clear_pause)         rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=False
+  the launcher's heartbeat (rc.write_heartbeat)  rc=0 -> heartbeat-steward 0644 uid=1000 ; uid 1001 reads it: rc=0 1795846817
+PASS  U1: after pause, resume and the heartbeat as uid 1000 under umask 077, mode.json and heartbeat-steward are 0644 and uid 1001 reads both
+
+U2 a gateway process of the steward home owned by uid 1001; the launcher's stop as uid 1000
+  stand-in gateway pid=174787 uid=1001 HERMES_HOME=/tmp/runner-twin-accounts/steward-home
+  launcher.stop_home_gateways() as uid 1000 -> rc=0 {"stopped": [], "left": [], "unreadable": [174787]} 
+  the gateway process afterwards: still running
+  launcher._signal_client on that process group as uid 1000 -> rc=0 no exception 
+PASS  U2: the stop names pid 174787 as unreadable (not stopped, not counted as gone), leaves it running, and a group it may not signal raises nothing
+
+U3 the launcher as uid 1001 (the steward's account); control/ owned by uid 1000, shared group 2600
+  layout: control/ 0750 uid=1000 ; steward home 2750 uid=1001
+  control/ before: ['events.jsonl 1000:2600 0644', 'heartbeat-steward 1000:2600 0664', 'mode.json 1000:2600 0640']
+  uid 1001 creating a file in control/: rc=2 accounts/estate/steward/control/probe.txt: Permission denied ; reading mode.json: rc=0
+  hung run as uid 1001  : rc=1 '2), so it is not known whether one of them belongs to the steward home' ; record outcome=killed-at-limit daemon_stopped=[174829, 174830] daemon_left=[] unreadable=[174502] ; its daemon (pid [174829]) alive: [False] ; heartbeat fresh: True (1795846823)
+  failed run as uid 1001: rc=1 '2), so it is not known whether one of them belongs to the steward home' ; record outcome=failed daemon_stopped=[174868, 174869] unreadable=[174502] ; its daemon (pid [174868]) alive: [False] ; heartbeat fresh: True (1795846828)
+  another account's gateway that was up (exit 1 above is by design): pid=174502 uid=1000 alive=True cmd=/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit
+  heartbeat-steward after both: 0664 uid=1000, same inode: True (written in place)
+  control/ after : ['events.jsonl 1000:2600 0644', 'heartbeat-steward 1000:2600 0664', 'mode.json 1000:2600 0640']
+  the launcher's own folder /tmp/runner-twin-accounts/steward-home-3/launcher: ['jobs 1001:2600 0755', 'launcher-runs.jsonl 1001:2600 0644', 'launcher-state.json 1001:2600 0644', 'launcher.lock 1001:2600 0644', 'runs 1001:2600 2755']
+  uid 1000 reads the failed-run records (/tmp/runner-twin-accounts/steward-home-3/launcher/jobs/steward-launcher/*/exit): rc=0 '-15 killed-at-limit\n1 failed\n'
+  steward-ctl status as uid 1000: rc=0 run_active=False last_runs=['killed-at-limit', 'failed'] 
+  steward-ctl pause as uid 1000: rc=0 -> mode.json 0644 uid=1000 ; next tick as uid 1001: rc=0 'run finished: ok (exit 0)' outcome=ok heartbeat fresh: True
+PASS  U3: run as uid 1001 the launcher stopped a hung run and a failed run, wrote only heartbeat-steward under control/ (in place, bits and owner kept; uid 1001 cannot create a file there), kept its own files in the steward home, and uid 1000 read its records and status; the two stopped runs exited 1 because another account's gateway was up in the shared twin (pids 174502: named in the records, not signalled)
+
+0 FAIL
+phase accounts rc=0

@@ -1,0 +1,14 @@
+./scripts/twin-eval.sh
+=== twin eval gate ===
+Gate: forwarding to https://litellm:4000 model glm53 (key from /home/arch/.hermes/secrets/twin-eval.env, not logged)
+Asking gate: 'What is 2+2? Answer in one short sentence.'
+model: glm53
+answer: 2 + 
+eval ok: model=glm53
+model: glm53
+answer: 2 + 
+eval ok: model=glm53
+--- Verifying gate refuses other models ---
+PASS: gpt-4 correctly refused (403)
+hermes-estate-twin-eval-gate
+[hjob 2026-11-28T04:56:52Z] exit_code=0

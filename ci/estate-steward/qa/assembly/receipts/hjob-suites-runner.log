@@ -1,0 +1,5 @@
+=== SUITES stamp=20261128T061430Z assembled commit=3c1e19c58f (+ uncommitted qa/assembly) ===
+host python: Python 3.14.9; twin image: hermes-estate-twin:latest sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+SUITE twin-runner-all rc=0  log=/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/qa/assembly/receipts/twin-runner-all-20261128T061430Z.log  last:  0 FAIL phase accounts rc=0 
+=== SUITES done 2026-11-28T06:20:29Z ===
+[hjob 2026-11-28T06:20:29Z] exit_code=0

@@ -1,0 +1,38 @@
+......../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_launcher.py:48: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-balm6tal/steward-home/launcher/launcher.lock' mode='a+' encoding='UTF-8'>
+  return lc.tick(), lc
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.................................................../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 400: 'Bad Request'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+..../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 403: 'Forbidden'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 429: 'Too Many Requests'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 502: 'Bad Gateway'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+................/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:420: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-0jyc0uni/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertTrue(json.load(open(self.paths.mode))["paused"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+./local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:406: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-bjpr2f89/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  raw = json.load(open(self.paths.mode))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+............../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:479: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-tj2g8saw/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertTrue(json.load(open(self.paths.mode))["paused"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.listener: a message could not be handled (RuntimeError)
+/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:492: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-jcp00cdy/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertTrue(json.load(open(self.paths.mode))["paused"], "the pause was lost")
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+...../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 400: 'Bad Request'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+........................../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+.......
+----------------------------------------------------------------------
+Ran 135 tests in 134.433s
+
+OK
+{"sent": true, "message_id": 1}

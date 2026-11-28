@@ -1,0 +1,23 @@
+twin acceptance: phase=quick home=/tmp/qa-collector-twin-home hermes=/usr/bin/python3 -m hermes_cli.main python=/usr/bin/python3
+PASS  B a planted block is labelled production / filing / normal: t_b94541e3=production; t_e5163738=filing; t_99e1e95d=normal
+PASS  C a killed check leaves the rest running and is itself reported: drift=timeout after 3.2s (limit 3s), 12 other checks all ok, collector alert filed
+PASS  D demotion trigger 1 flips the mode file: mode=propose-only reason=touched-locked-or-production
+PASS  D demotion trigger 2 flips the mode file: mode=propose-only reason=guard-refusals
+PASS  D demotion trigger 3 flips the mode file: mode=propose-only reason=overturns
+PASS  D demotion trigger 4 flips the mode file: mode=propose-only reason=undo-failed
+PASS  D demotion trigger 5 flips the mode file: mode=propose-only reason=sender-failed
+PASS  D6 with no trigger the mode stays active
+PASS  E the veto-window release goes through the kanban command line: card is ready; veto.jsonl: {"accepted_at": "2026-11-28T04:59:37Z", "action": "released", "at": "2026-11-28T05:24:38Z", "board": "default", "by": "c
+planted t_2f684a7f (idle) and t_c63f2ddd (heartbeating); 20-minute mark at 05:44:45Z
+collector version: stdlib only, python 3.13.5
+
+9 checks, 0 failed, 41s
+PASS  B a planted block is labelled production / filing / normal: t_b94541e3=production; t_e5163738=filing; t_99e1e95d=normal
+PASS  C a killed check leaves the rest running and is itself reported: drift=timeout after 3.2s (limit 3s), 12 other checks all ok, collector alert filed
+PASS  D demotion trigger 1 flips the mode file: mode=propose-only reason=touched-locked-or-production
+PASS  D demotion trigger 2 flips the mode file: mode=propose-only reason=guard-refusals
+PASS  D demotion trigger 3 flips the mode file: mode=propose-only reason=overturns
+PASS  D demotion trigger 4 flips the mode file: mode=propose-only reason=undo-failed
+PASS  D demotion trigger 5 flips the mode file: mode=propose-only reason=sender-failed
+PASS  D6 with no trigger the mode stays active
+PASS  E the veto-window release goes through the kanban command line: card is ready; veto.jsonl: {"accepted_at": "2026-11-28T04:59:37Z", "action": "released", "at": "2026-11-28T05:24:38Z", "board": "default", "by": "c

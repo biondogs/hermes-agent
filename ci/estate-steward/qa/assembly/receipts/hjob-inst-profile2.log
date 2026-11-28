@@ -1,0 +1,25 @@
+uid=1000(hermes) gid=1000(hermes) groups=1000(hermes),1001(estate)
+uid=1001(hermes-steward) gid=1002(hermes-steward) groups=1002(hermes-steward),1001(estate)
+estate copy already present: /opt/steward-home-test/estate
+share applied: hermes:estate 3770
+hermes:estate 755 /opt/steward-home-test/estate/steward
+hermes:estate 2770 /opt/steward-home-test/estate/steward/out
+hermes:estate 750 /opt/steward-home-test/estate/steward/control
+hermes:estate 750 /opt/steward-home-test/estate/steward/ledger
+hermes:estate 640 /opt/steward-home-test/estate/steward/control/mode.json
+{"mode": "propose-only", "shadow": false, "paused": false, "demoted": null, "updated_by": "m1a1-install", "updated_at": "2026-11-28T04:42:14Z"}
+hermes-steward:estate 2750 /home/hermes-steward/.hermes
+hermes:estate 644 /home/hermes-steward/.hermes/config.yaml
+hermes:estate 640 /home/hermes-steward/.hermes/.env
+hermes:estate 644 /home/hermes-steward/.hermes/hindsight/config.json
+root:estate 750 /home/hermes-steward/.hermes/plugins
+stub client at /home/hermes-steward/.local/lib/python3.13/site-packages: hindsight_client hindsight_client_api 
+  ALLOWED(as expected): sh -c echo probe > /opt/steward-home-test/estate/steward/out/probe-$$.txt
+  refused(as expected): sh -c echo probe > /opt/steward-home-test/estate/steward/control/probe.txt
+  refused(as expected): sh -c echo probe > /opt/steward-home-test/estate/steward/ledger/probe.txt
+  refused(as expected): sh -c echo probe >> /home/hermes-steward/.hermes/config.yaml
+  refused(as expected): sh -c echo x > /opt/steward-home-test/estate/profiles/sw-dev-a/SOUL.md
+  ALLOWED(as expected): cat /home/hermes-steward/.hermes/config.yaml
+sanity: 2 allowed-as-expected, 4 refused-as-expected
+install complete: estate=/opt/steward-home-test/estate steward home=/home/hermes-steward/.hermes
+[hjob 2026-11-28T04:42:15Z] exit_code=0

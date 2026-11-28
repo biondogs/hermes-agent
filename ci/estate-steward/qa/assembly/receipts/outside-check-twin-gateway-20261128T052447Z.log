@@ -1,0 +1,79 @@
+=== OUTSIDE-CHECK-TWIN-RECEIPT v1 card=t_3c9ccad8 phase=gateway stamp=20261128T052447Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+part: 3c1e19c58f6486a1672cbf44b9a283c9115fe97b 0 uncommitted file(s) in the part
+delivered script sha256: 8e292d2a2ac988311e029dce3212431688410120ce5a5255a0a1d0e85c702f94
+collector: 3f881adef7f805810df4ec1c903e1d407d777917  runner: fa19cf3c8dbe970b76095dc2be026949ce4467c9
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes-agent head=39396c7d0903
+host-home-absent: yes
+[2026-11-28T05:24:47Z] hostname=hermes-estate-twin uid=1000 python=3.13.5 host-home-absent=yes
+[2026-11-28T05:24:47Z] unit suite inside the twin: python3 -m unittest discover -s tests -p 'test_*.py' -v
+ts_the_estate_home_that_was_read_not_the_environments) ... ok
+test_direct_mode_off_is_not_retried_while_the_file_is_unusable (test_review_r1.StepRig.test_direct_mode_off_is_not_retried_while_the_file_is_unusable) ... ok
+test_healthy_collector_whose_file_goes_unusable_200_s_into_a_silence (test_review_r1.StepRig.test_healthy_collector_whose_file_goes_unusable_200_s_into_a_silence) ... ok
+test_steward_file_removed_does_not_restart_the_count_of_missed_runs (test_review_r1.StepRig.test_steward_file_removed_does_not_restart_the_count_of_missed_runs) ... ok
+test_steward_unusable_file_during_an_incident_is_not_a_recovery (test_review_r1.StepRig.test_steward_unusable_file_during_an_incident_is_not_a_recovery) ... ok
+test_the_next_look_is_due_at_the_last_good_heartbeat_plus_the_limit (test_review_r1.StepRig.test_the_next_look_is_due_at_the_last_good_heartbeat_plus_the_limit) ... ok
+test_dead_collector_whose_own_file_holds_bytes_that_are_not_text (test_review_r2.AsTheCrontabRunsIt.test_dead_collector_whose_own_file_holds_bytes_that_are_not_text) ... ok
+test_silent_collector_and_an_events_file_that_used_to_stop_the_read (test_review_r2.AsTheCrontabRunsIt.test_silent_collector_and_an_events_file_that_used_to_stop_the_read)
+The reviewer's N9. ... ok
+test_silent_collector_while_the_steward_file_holds_such_bytes (test_review_r2.AsTheCrontabRunsIt.test_silent_collector_while_the_steward_file_holds_such_bytes) ... ok
+test_steward_alerted_on_waiting_events_then_the_events_file_is_removed (test_review_r2.AsTheCrontabRunsIt.test_steward_alerted_on_waiting_events_then_the_events_file_is_removed) ... ok
+test_steward_missed_runs_while_the_collector_file_holds_such_bytes (test_review_r2.AsTheCrontabRunsIt.test_steward_missed_runs_while_the_collector_file_holds_such_bytes) ... ok
+test_the_collector_half_made_to_raise_the_steward_is_alerted_once (test_review_r2.AsTheCrontabRunsIt.test_the_collector_half_made_to_raise_the_steward_is_alerted_once) ... ok
+test_the_steward_half_made_to_raise_the_collector_is_alerted_once (test_review_r2.AsTheCrontabRunsIt.test_the_steward_half_made_to_raise_the_collector_is_alerted_once) ... ok
+test_a_file_put_back_with_the_number_seen_before_the_alert_is_not_a_recovery (test_review_r2.ClearedOnlyByANewHeartbeat.test_a_file_put_back_with_the_number_seen_before_the_alert_is_not_a_recovery) ... ok
+test_a_new_heartbeat_holding_an_earlier_time_clears (test_review_r2.ClearedOnlyByANewHeartbeat.test_a_new_heartbeat_holding_an_earlier_time_clears)
+The numbers are compared, not their order: after the clock was set back ... ok
+test_an_incident_from_an_older_state_file_waits_for_a_new_heartbeat_too (test_review_r2.ClearedOnlyByANewHeartbeat.test_an_incident_from_an_older_state_file_waits_for_a_new_heartbeat_too) ... ok
+test_an_incident_with_no_heartbeat_ever_seen_clears_on_the_first_one (test_review_r2.ClearedOnlyByANewHeartbeat.test_an_incident_with_no_heartbeat_ever_seen_clears_on_the_first_one) ... ok
+test_collector_clock_set_back_with_the_heartbeat_unchanged (test_review_r2.ClearedOnlyByANewHeartbeat.test_collector_clock_set_back_with_the_heartbeat_unchanged) ... ok
+test_steward_events_file_or_clock_changes_with_the_heartbeat_unchanged (test_review_r2.ClearedOnlyByANewHeartbeat.test_steward_events_file_or_clock_changes_with_the_heartbeat_unchanged) ... ok
+test_the_number_alerted_on_is_kept_in_the_state_until_the_clear (test_review_r2.ClearedOnlyByANewHeartbeat.test_the_number_alerted_on_is_kept_in_the_state_until_the_clear) ... ok
+test_a_line_of_200000_opening_brackets_in_the_events_file_is_passed_over (test_review_r2.NotANumberWhateverTheBytes.test_a_line_of_200000_opening_brackets_in_the_events_file_is_passed_over) ... ok
+test_a_number_written_as_bytes_is_still_read (test_review_r2.NotANumberWhateverTheBytes.test_a_number_written_as_bytes_is_still_read) ... ok
+test_collector_file_of_such_bytes_during_an_incident_is_not_a_recovery (test_review_r2.NotANumberWhateverTheBytes.test_collector_file_of_such_bytes_during_an_incident_is_not_a_recovery) ... ok
+test_healthy_collector_whose_file_takes_such_bytes_200_s_into_a_silence (test_review_r2.NotANumberWhateverTheBytes.test_healthy_collector_whose_file_takes_such_bytes_200_s_into_a_silence) ... ok
+test_healthy_steward_whose_file_takes_such_bytes_keeps_its_count_of_missed_runs (test_review_r2.NotANumberWhateverTheBytes.test_healthy_steward_whose_file_takes_such_bytes_keeps_its_count_of_missed_runs) ... ok
+test_reading_such_a_file_gives_cannot_be_used_not_an_exception (test_review_r2.NotANumberWhateverTheBytes.test_reading_such_a_file_gives_cannot_be_used_not_an_exception) ... ok
+test_steward_file_of_such_bytes_during_an_incident_is_not_a_recovery (test_review_r2.NotANumberWhateverTheBytes.test_steward_file_of_such_bytes_during_an_incident_is_not_a_recovery) ... ok
+test_a_dry_run_that_cannot_judge_one_part_says_so_and_writes_nothing (test_review_r2.OnePartFailsTheOtherIsStillJudged.test_a_dry_run_that_cannot_judge_one_part_says_so_and_writes_nothing) ... ok
+test_a_sink_fault_for_one_part_does_not_stop_the_other (test_review_r2.OnePartFailsTheOtherIsStillJudged.test_a_sink_fault_for_one_part_does_not_stop_the_other) ... ok
+test_a_sink_fault_on_the_steward_alert_does_not_run_the_direct_command_again (test_review_r2.OnePartFailsTheOtherIsStillJudged.test_a_sink_fault_on_the_steward_alert_does_not_run_the_direct_command_again) ... ok
+test_the_collector_half_raises_the_steward_is_alerted_once (test_review_r2.OnePartFailsTheOtherIsStillJudged.test_the_collector_half_raises_the_steward_is_alerted_once) ... ok
+test_the_steward_half_raises_the_collector_is_alerted_once (test_review_r2.OnePartFailsTheOtherIsStillJudged.test_the_steward_half_raises_the_collector_is_alerted_once) ... ok
+test_what_a_read_has_sent_is_kept_when_the_read_then_fails (test_review_r2.OnePartFailsTheOtherIsStillJudged.test_what_a_read_has_sent_is_kept_when_the_read_then_fails) ... ok
+
+----------------------------------------------------------------------
+Ran 93 tests in 49.258s
+
+OK
+
+[2026-11-28T05:25:37Z] PASS  G1 unit suite in the twin: rc=0
+[2026-11-28T05:25:37Z] live file in the twin's synced estate home: sha256 2d6f917e94b58774f041a6d1c65027955e018c503946a25ca7cdbb448c14df32
+[2026-11-28T05:25:37Z] baseline copy in the part:                  sha256 2d6f917e94b58774f041a6d1c65027955e018c503946a25ca7cdbb448c14df32
+[2026-11-28T05:25:37Z] PASS  G2 the baseline is the file the twin synced from live
+[2026-11-28T05:25:37Z] --- live file: --dry-run, --simulate-stale, plain run (stand-in sink)
+  args=['--dry-run'] rc=0 stdout='deadman dry-run: dead=True reason=gateway pid 2556574 gone (crashed, systemd did not restart) heartbeat age 1389s (pid 2556574, NOT in /proc)\n' stderr=''
+  args=['--simulate-stale'] rc=0 stdout='' stderr=''
+  args=[] rc=0 stdout='' stderr=''
+  sink calls: 3; tags: ['deadman-selftest', 'deadman-selftest', 'gateway-deadman']
+  log:
+    [2026-11-28 05:25:37] ALERT sent (new incident): SIMULATED STALE HEARTBEAT (self-test; real age 1389s, pid 2556574)
+    [2026-11-28 05:25:37] self-test complete; live state untouched
+    [2026-11-28 05:25:37] ALERT sent (new incident): gateway pid 2556574 gone (crashed, systemd did not restart)
+    
+[2026-11-28T05:25:37Z] --- delivered file: --dry-run, --simulate-stale, plain run (stand-in sink)
+  args=['--dry-run'] rc=0 stdout='deadman dry-run: dead=True reason=gateway pid 2556574 gone (crashed, systemd did not restart) heartbeat age 1389s (pid 2556574, NOT in /proc)\noutside-check dry-run: no /tmp/oc-twin/gw-delivered/.hermes/steward/control: the steward is not installed, heartbeat checks skipped\n' stderr=''
+  args=['--simulate-stale'] rc=0 stdout='' stderr=''
+  args=[] rc=0 stdout='' stderr=''
+  sink calls: 3; tags: ['deadman-selftest', 'deadman-selftest', 'gateway-deadman']
+  log:
+    [2026-11-28 05:25:37] ALERT sent (new incident): SIMULATED STALE HEARTBEAT (self-test; real age 1389s, pid 2556574)
+    [2026-11-28 05:25:37] self-test complete; live state untouched
+    [2026-11-28 05:25:37] ALERT sent (new incident): gateway pid 2556574 gone (crashed, systemd did not restart)
+    
+[2026-11-28T05:25:37Z] PASS  G3 --dry-run, --simulate-stale and a plain run give the same exit code, output, sink calls, log and state from the live file and the delivered file (numbers masked; the delivered file's own 'outside-check' line in --dry-run set aside)
+[2026-11-28T05:25:37Z] PASS  G4 the self-test walked the alert path (alert + close under tag deadman-selftest): ['deadman-selftest', 'deadman-selftest', 'gateway-deadman']
+[2026-11-28T05:25:37Z] RESULT phase gateway: PASS
+phase gateway rc=0

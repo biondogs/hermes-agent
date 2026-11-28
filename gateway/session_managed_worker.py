@@ -23,8 +23,9 @@ def _kanban_managed_scope_argv(policy, command: list) -> list:
     """Wrap kanban managed-worker spawn in restart-safe detached scope.
     Non-kanban executions return command unchanged. Uses same
     restart_safe_gateway_child_argv helper as kanban_db_dispatch.
-    Twin without systemd: records marker so harness cgroup-emulation
-    knows this PID (and its descendants) are not in gateway cgroup.
+    In the twin, a PATH-shim systemd-run --user --scope records scope
+    membership when production code wraps; old tips that don't wrap
+    naturally produce no scope marker.
     """
     if not getattr(policy, 'kanban_json', None):
         return command
@@ -47,7 +48,6 @@ def _kanban_managed_scope_argv(policy, command: list) -> list:
         # RestartSafeScopeUnavailable: infrastructure failure, not card failure
         # Re-raise so dispatcher sees it as infrastructure (no breaker charge)
         raise
-    return command
 
 # The interpreter only imports psutil before it introduces itself; a child silent this long
 # is wedged (loader/stdio stall), not slow.

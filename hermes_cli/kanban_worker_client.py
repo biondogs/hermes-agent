@@ -102,6 +102,19 @@ async def run(params, board_db):
         await asyncio.sleep(jittered_backoff(failures, base_delay=1.0, max_delay=8.0, jitter_ratio=1.0))
 
 
+def _restartable(exc):
+    """False when *exc* is the owner's own final answer; True for a restarting owner or a lost transport."""
+    from hermes_cli.gateway_client import GatewayRPCError, GatewayUnavailableError
+    if isinstance(exc, GatewayRPCError):
+        return str(exc) in _TRANSIENT_RPC_REASONS
+    if isinstance(exc, GatewayUnavailableError):
+        # runtime_exited: a restarting owner's replacement lost the start race ("A gateway is already
+        # running"); the next dial reaches the winner, so the worker waits out OWNER_WAIT_S, not exits.
+        return (exc.state in _TRANSIENT_OWNER_STATES or exc.reason_code in _RESTART_CONTROL_REASONS
+                or (exc.state == 'runtime_exited' and exc.reason_code == 'runtime_exited'))
+    return True
+
+
 async def _discard(events):
     while True:
         await events.get()

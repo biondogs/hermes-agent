@@ -337,6 +337,12 @@ class WorkerControls:
                     store.adopt(new_epoch)
                 except Exception:
                     pass
+                # S-19a: drain stranded pending queue under new epoch (thread-safe; owner dedups on sequence)
+                try:
+                    if hasattr(store, 'retry_pending'):
+                        store.retry_pending()
+                except Exception:
+                    pass
         self.detached = False
         self.attached.set()
 

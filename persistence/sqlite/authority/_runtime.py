@@ -94,7 +94,8 @@ _json = canonical_json
 def _epoch(conn, epoch):
     row = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()
     if type(epoch) is not int or row is None or row[0] != epoch:
-        raise AuthorityRefusal('stale_epoch')
+        current = row[0] if row is not None and row[0] is not None else None
+        raise AuthorityRefusal('stale_epoch', detail=f'current_epoch={current}' if current is not None else None)
 
 
 def _session(conn, session_id):

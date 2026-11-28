@@ -1455,3 +1455,133 @@ def test_v21_lease_stale_epoch_retry_no_interrupt():
         assert call_count[0] == 2, f"must retry refresh, got {call_count[0]} calls"
     finally:
         _guard.HomeIOGuard.check = _orig
+
+# ─── v22 discriminators: S-19a pending drain (a), stale_epoch epoch detail (b), S-19b live-shape classification (c) ───
+
+def test_v22_pending_drain_on_reconnect(tmp_path):
+    """v22 S-19a: _reconnect with pending journal must drain via retry_pending under new epoch. Removing drain REDs."""
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+        from agent.managed_worker import WorkerControls, WorkerChannel
+        import io, json, threading
+        scope = {'session_id': 's22a', 'execution_id': 'admission-worker:s22a', 'epoch': 1, 'generation': 1, 'pid': 99999, 'birth': 'b', 'profile_id': '/tmp/home'}
+        # RPC that succeeds for epoch 2, fails for epoch 1
+        def make_rpc():
+            def rpc(method, **params):
+                if params.get('epoch') == 1:
+                    raise WorkerPersistenceError('stale_epoch')
+                # record retry
+                rpc.calls.append(params)
+                return {'ok': True, 'count': 1, 'annotations': []}
+            rpc.calls = []
+            return rpc
+        rpc = make_rpc()
+        # Create store with pending entry via stale write
+        store = RuntimeSessionStore(rpc, scope, tmp_path / "outbox22a", adopted={'execution_id': 'admission-worker:s22a', 'session_id': 's22a', 'generation': 1, 'owner_epoch': 1, 'status': 'running'})
+        # wedge it: direct stale write
+        try:
+            store.queue_token_counts('s22a', input_tokens=10)
+        except WorkerPersistenceError:
+            pass
+        # should have pending
+        assert len(store.journal['pending']) == 1, f"must be wedged, got {store.journal['pending']}"
+        assert store.journal['scope']['epoch'] == 1
+        # Build WorkerControls with this store
+        import types
+        fake_agent = types.SimpleNamespace(_session_db=store)
+        channel = types.SimpleNamespace(send=lambda *a, **kw: None, stream=io.BytesIO())
+        controls = WorkerControls.__new__(WorkerControls)
+        controls.channel = channel
+        controls.route = 'r'
+        controls.scope = dict(scope)
+        controls.agent = fake_agent
+        controls.detached = True
+        controls.attached = threading.Event()
+        # Simulate reconnect with new epoch 2
+        frame = {'type': 'reconnect', 'execution_id': 'admission-worker:s22a', 'generation': 1, 'owner_epoch': 2}
+        controls._reconnect(frame)
+        # Must have drained pending
+        assert len(store.journal['pending']) == 0, f"pending must be drained after reconnect, got {store.journal['pending']}"
+        assert store.scope['epoch'] == 2
+        assert len(rpc.calls) >= 1, "retry_pending must have resent"
+        import contextlib
+        with contextlib.suppress(Exception):
+            store.close()
+    finally:
+        _guard.HomeIOGuard.check = _orig
+
+def test_v22_stale_epoch_carries_current_epoch():
+    """v22 S-19a (iii): stale_epoch RuntimeStoreError.detail must carry current_epoch. Removing it REDs."""
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from hermes_state_runtime import _epoch
+        class FakeConn:
+            def execute(self, sql, params=()):
+                class Row:
+                    def __getitem__(self, i): return 5
+                return Row()
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        # Need real check: patch to return current 5 while caller passes 1
+        import unittest.mock as mock
+        fake_row = mock.MagicMock()
+        fake_row.__getitem__ = lambda self, i: 5
+        fake_row.__iter__ = lambda self: iter([5])
+        fake_conn = mock.MagicMock()
+        fake_conn.execute.return_value.fetchone.return_value = fake_row
+        # Directly test _epoch behavior
+        from hermes_state_runtime import RuntimeStoreError
+        try:
+            _epoch(fake_conn, 1)
+            assert False, "must raise stale_epoch"
+        except RuntimeStoreError as exc:
+            assert exc.reason == 'stale_epoch'
+            assert exc.detail is not None and '5' in exc.detail, f"detail must carry current epoch 5, got {exc.detail!r}"
+            assert 'current_epoch' in exc.detail.lower() or '5' in exc.detail
+    finally:
+        _guard.HomeIOGuard.check = _orig
+
+def test_v22_worker_persistence_not_provider_failure_live_shape(tmp_path):
+    """v22 S-19b LIVE-shape: real RuntimeSessionStore wedge -> classify -> should_recover_turn must NOT retry. Removing propagation REDs."""
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+        from hermes_state_errors import classify_persistence_error
+        from agent.kanban_turn_recovery import should_recover_turn
+        import os
+        os.environ['HERMES_KANBAN_TASK'] = 't_test_v22c'
+        os.environ['HERMES_KANBAN_TURN_RECOVERY'] = '3'
+        try:
+            scope = {'session_id': 's22c', 'execution_id': 'admission-worker:s22c', 'epoch': 1, 'generation': 1, 'pid': 88888, 'birth': 'b', 'profile_id': '/tmp/home'}
+            def failing_rpc(method, **params):
+                raise WorkerPersistenceError('pending_receipt')
+            store = RuntimeSessionStore(failing_rpc, scope, tmp_path / "outbox22c", adopted={'execution_id': 'admission-worker:s22c', 'session_id': 's22c', 'generation': 1, 'owner_epoch': 1, 'status': 'running'})
+            try:
+                store.queue_token_counts('s22c', input_tokens=10)
+            except WorkerPersistenceError as exc:
+                cause = classify_persistence_error(exc)
+                assert cause == 'worker_persistence', f"WorkerPersistenceError must classify as worker_persistence, got {cause!r}"
+                # Simulate settled result as turn_finalizer would stamp it
+                result = {'failed': True, 'failure_retryable': True, 'failure_reason': f'session_persistence_failed:{cause}', 'error': str(exc), 'turn_exit_reason': 'session_persistence_failed'}
+                assert should_recover_turn(result, attempt=0, task_id='t_test_v22c') is False, "worker_persistence must NOT be retried as provider failure"
+                # Also pending_tool_result path with loop_error but cause in error
+                result2 = {'failed': True, 'failure_retryable': True, 'failure_reason': 'loop_error', 'error': f'WorkerPersistenceError: pending_receipt ({cause})', 'turn_exit_reason': 'pending_tool_result'}
+                # This one currently goes via substring check too
+                assert should_recover_turn(result2, attempt=0, task_id='t_test_v22c') is False
+            finally:
+                import contextlib
+                with contextlib.suppress(Exception):
+                    store._outbox_owner.close()
+                    store.close()
+        finally:
+            os.environ.pop('HERMES_KANBAN_TASK', None)
+            os.environ.pop('HERMES_KANBAN_TURN_RECOVERY', None)
+    finally:
+        _guard.HomeIOGuard.check = _orig

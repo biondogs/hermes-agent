@@ -178,10 +178,20 @@ def u3_launcher_as_the_steward_account():
             return []
 
     good = wall
+    others = set()
+
+    def expected_rc(rec):
+        # A stopped run's tick exits 1 when gateway processes of ANOTHER account
+        # are up (it cannot tell whose home they serve); it names them in the
+        # record and never signals them. In the shared twin that can be the case.
+        others.update(rec.get("daemon_unreadable") or [])
+        return 1 if rec.get("daemon_unreadable") else 0
+
     # a hung run, stopped at its limit
     r, rec, fresh, hb = tick({"FAKE_HANG": "1"})
     d = daemons()
-    row = (r.returncode == 0 and rec.get("outcome") == "killed-at-limit" and len(d) == 1
+    row = (r.returncode == expected_rc(rec) and rec.get("outcome") == "killed-at-limit"
+           and len(d) == 1
            and d[0] in (rec.get("daemon_stopped") or []) and rec.get("daemon_left") == []
            and not alive(d[0]) and fresh)
     good = good and row
@@ -194,14 +204,23 @@ def u3_launcher_as_the_steward_account():
     time.sleep(1.1)
     r, rec, fresh, hb = tick({"FAKE_EXIT": "1"})
     d = daemons()
-    row = (r.returncode == 0 and rec.get("outcome") == "failed" and len(d) == 2
+    row = (r.returncode == expected_rc(rec) and rec.get("outcome") == "failed" and len(d) == 2
            and d[1] in (rec.get("daemon_stopped") or []) and not alive(d[1]) and fresh)
     good = good and row
-    print("  failed run as uid 1001: rc=%s %r ; record outcome=%s daemon_stopped=%s ; its "
-          "daemon (pid %s) alive: %s ; heartbeat fresh: %s (%s)"
+    print("  failed run as uid 1001: rc=%s %r ; record outcome=%s daemon_stopped=%s "
+          "unreadable=%s ; its daemon (pid %s) alive: %s ; heartbeat fresh: %s (%s)"
           % (r.returncode, (r.stdout + r.stderr).strip()[-70:], rec.get("outcome"),
-             rec.get("daemon_stopped"), d[1:] , [alive(p) for p in d[1:]], fresh, hb),
-          flush=True)
+             rec.get("daemon_stopped"), rec.get("daemon_unreadable"), d[1:],
+             [alive(p) for p in d[1:]], fresh, hb), flush=True)
+    for p in sorted(others):
+        try:
+            with open("/proc/%d/cmdline" % p, "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            print("  another account's gateway that was up (exit 1 above is by design): pid=%d "
+                  "uid=%d alive=%s cmd=%s" % (p, os.stat("/proc/%d" % p).st_uid, alive(p),
+                                              cmd[:90]))
+        except OSError:
+            print("  another account's gateway that was up: pid=%d (gone since)" % p)
     st = os.stat(HB)
     row = st.st_ino == hb_inode and st.st_uid == 1000 and stat.S_IMODE(st.st_mode) == 0o664
     good = good and row
@@ -250,7 +269,10 @@ def u3_launcher_as_the_steward_account():
         ok("U3", "run as uid 1001 the launcher stopped a hung run and a failed run, wrote "
                  "only heartbeat-steward under control/ (in place, bits and owner kept; uid "
                  "1001 cannot create a file there), kept its own files in the steward "
-                 "home, and uid 1000 read its records and status")
+                 "home, and uid 1000 read its records and status%s"
+                 % ("; the two stopped runs exited 1 because another account's gateway "
+                    "was up in the shared twin (pids %s: named in the records, not "
+                    "signalled)" % ",".join(str(p) for p in sorted(others)) if others else ""))
     else:
         bad("U3", "see the rows above")
 

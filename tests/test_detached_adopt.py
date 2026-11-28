@@ -9,12 +9,31 @@ def test_adopt_sends_reconnect(tmp_path, monkeypatch):
     exec_id = "admission-worker:abc123deadbeef1234567890abcdef12"
     import tempfile, shutil
     # AF_UNIX path limit ~108 chars; make the entire outbox tree short
-    short_home = Path(tempfile.mkdtemp(prefix="ah-"))
-    outbox = short_home / "worker-outboxes" / exec_id.replace(":", "-")
-    outbox.mkdir(parents=True)
-    sock_path = outbox / "control.sock"
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(sock_path))
+    # Fallback to /tmp on OSError (twin's TMPDIR is deep, exceeding the limit)
+    _sock_bound = False
+    for _tmp_dir in (None, "/tmp", "/dev/shm"):
+        try:
+            short_home = Path(tempfile.mkdtemp(prefix="ah-", dir=_tmp_dir))
+            outbox = short_home / "worker-outboxes" / exec_id.replace(":", "-")
+            outbox.mkdir(parents=True)
+            sock_path = outbox / "control.sock"
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(sock_path))
+            _sock_bound = True
+            break
+        except OSError as _e:
+            if "too long" not in str(_e).lower():
+                raise
+            try:
+                listener.close()
+            except Exception:
+                pass
+            try:
+                shutil.rmtree(str(short_home), ignore_errors=True)
+            except Exception:
+                pass
+    if not _sock_bound:
+        raise OSError("AF_UNIX path too long — no fallback dir worked")
     listener.listen(1)
     received = {}
     def accept_once():

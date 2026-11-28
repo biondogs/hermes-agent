@@ -18,6 +18,37 @@ from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interva
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
+# R1: kanban managed workers must live outside gateway unit cgroup
+def _kanban_managed_scope_argv(policy, command: list) -> list:
+    """Wrap kanban managed-worker spawn in restart-safe detached scope.
+    Non-kanban executions return command unchanged. Uses same
+    restart_safe_gateway_child_argv helper as kanban_db_dispatch.
+    Twin without systemd: records marker so harness cgroup-emulation
+    knows this PID (and its descendants) are not in gateway cgroup.
+    """
+    if not getattr(policy, 'kanban_json', None):
+        return command
+    try:
+        import json as _js
+        kanban_ctx = _js.loads(policy.kanban_json or 'null')
+        if not kanban_ctx or not isinstance(kanban_ctx, dict):
+            return command
+        task_id = kanban_ctx.get('task_id', 'unknown')
+        run_id = kanban_ctx.get('run_id', '0')
+        from tools.process_registry import restart_safe_gateway_child_argv
+        dispatch = restart_safe_gateway_child_argv(
+            command,
+            unit_suffix=f"kanban-{task_id}-run-{run_id}-managed",
+            require_restart_safe_scope=True,
+            outlives_parent=True,
+        )
+        return dispatch.argv
+    except Exception:
+        # RestartSafeScopeUnavailable: infrastructure failure, not card failure
+        # Re-raise so dispatcher sees it as infrastructure (no breaker charge)
+        raise
+    return command
+
 # The interpreter only imports psutil before it introduces itself; a child silent this long
 # is wedged (loader/stdio stall), not slow.
 HELLO_SECONDS = 60
@@ -696,7 +727,7 @@ async def _settle_lost(authority, row, scope, recording):
         await tracked_write(authority, partial(lose_admission_worker, authority, row, scope))
 
 
-async def _spawn_registered_worker(authority, ref, row):
+async def _spawn_registered_worker(authority, ref, row, policy=None):
     """Spawn the turn's child and register it for Stops: ``(worker, process)``, or None when the spawn was cancelled (the
     interrupted result is already recorded). The generation stays marked spawning until registration."""
     spawning = _mark_spawning(authority, ref, row)
@@ -707,7 +738,22 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        process = await acquire_process(subprocess.Popen, [sys.executable, '-m', 'agent.managed_worker'],
+        # R1: kanban managed workers outside gateway cgroup from spawn time
+        base_argv = [sys.executable, '-m', 'agent.managed_worker']
+        if policy is not None and getattr(policy, 'kanban_json', None):
+            try:
+                base_argv = _kanban_managed_scope_argv(policy, base_argv)
+                # When scope-wrapped, env must carry bus address for systemd-run
+                from tools.process_registry import systemd_user_bus_env
+                env = systemd_user_bus_env(env)
+            except Exception as _scope_exc:
+                from tools.process_registry import RestartSafeScopeUnavailable
+                if isinstance(_scope_exc, RestartSafeScopeUnavailable):
+                    raise
+                # Other scope build failure: fall through to direct spawn with warning
+                import logging as _log
+                _log.getLogger(__name__).warning("kanban managed scope wrap failed, direct spawn: %s", _scope_exc)
+        process = await acquire_process(subprocess.Popen, base_argv,
             cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
     except asyncio.CancelledError:
@@ -810,7 +856,7 @@ async def execute_managed(authority, ref, row, policy):
             _mark_spawning_kanban(authority, ref.session_id)
     except Exception:
         pass
-    spawned = await _spawn_registered_worker(authority, ref, row)
+    spawned = await _spawn_registered_worker(authority, ref, row, policy=policy)
     _clear_spawning_kanban(authority, ref.session_id)
     if spawned is None:
         return ''

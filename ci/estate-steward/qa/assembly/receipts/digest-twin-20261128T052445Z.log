@@ -1,0 +1,52 @@
+=== DIGEST-TWIN-RECEIPT v1 card=t_438aa736 stamp=20261128T052445Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+digest source commit: 3c1e19c58f (changed files: 0)
+runner source commit: 3c1e19c58f
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+host-home-absent: yes
+--- unit tests (twin python)
+............................................................
+----------------------------------------------------------------------
+Ran 60 tests in 0.124s
+
+OK
+--- end-to-end against fake-telegram
+PASS  digest daily exits 0 (planted day)
+PASS  sender sweep exits 0 (planted day)
+PASS  A1 exactly one message reached the phone
+PASS  A2 sections in order 1..5
+PASS  A3 a refused attempt leads (before anything fixed)
+PASS  A4 no card ids / decision ids / rule numbers
+PASS  A5 queue and idle count shown
+PASS  A6 operator chat id was the destination
+PASS  A7 once a day: a second run the same day queues and sends nothing
+PASS  A8 control/sender.jsonl holds the accepted digest
+PASS  digest daily exits 0 (empty day)
+PASS  sender sweep exits 0 (empty day)
+PASS  B1 one short message
+PASS  B2 says nothing needed
+PASS  digest daily exits 0 (shadow)
+PASS  sender sweep exits 0 (shadow)
+PASS  C1 shadow digest says nothing was acted on and lists what would have been done
+PASS  digest daily exits 0 (overflow)
+PASS  sender sweep exits 0 (overflow)
+PASS  D1 overflow is still ONE message within Telegram's limit
+PASS  D2 the message ends in one line pointing at the file
+PASS  D3 the file holds the whole digest
+PASS  E0 scorecard weekly exits 0
+PASS  E1 phone_messages matches the hand-computed value
+PASS  E1 idle matches the hand-computed value
+PASS  E1 fixes matches the hand-computed value
+PASS  E1 after_checks matches the hand-computed value
+PASS  E1 rollbacks matches the hand-computed value
+PASS  E1 decisions matches the hand-computed value
+PASS  E1 refusals matches the hand-computed value
+PASS  E1 drift matches the hand-computed value
+PASS  E2 12 lines, each with source and target
+PASS  E3 no-data lines say so
+PASS  E4 the collector's inputs key was kept
+PASS  E5 one self-contained dark-theme HTML file
+PASS  E6 Markdown rendered too
+
+RESULT: PASS (0 failed)
+e2e rc=0

@@ -1,0 +1,7 @@
+=== SUITES stamp=20261128T052404Z assembled commit=3c1e19c58f (+ uncommitted qa/assembly) ===
+host python: Python 3.14.9; twin image: hermes-estate-twin:latest sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+SUITE twin-collector-quick rc=0  log=/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/qa/assembly/receipts/twin-collector-quick-20261128T052404Z.log  last: PASS  D demotion trigger 5 flips the mode file: mode=propose-only reason=sender-failed PASS  D6 with no trigger the mode stays active PASS  E the veto-window release goes through the kanban command line: card is ready; veto.jsonl: {"accepted_at": "2026-11-28T0
+SUITE twin-digest rc=0  log=/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/qa/assembly/receipts/twin-digest-20261128T052404Z.log  last:  RESULT: PASS (0 failed) e2e rc=0 
+SUITE twin-outside-check-gateway rc=0  log=/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/qa/assembly/receipts/twin-outside-check-gateway-20261128T052404Z.log  last: [2026-11-28T05:25:37Z] PASS  G4 the self-test walked the alert path (alert + close under tag deadman-selftest): ['deadman-selftest', 'deadman-selftest', 'gateway-deadman'] [2026-11-28T05:25:37Z] RESULT phase gateway: PASS phase gateway rc=0 
+=== SUITES done 2026-11-28T05:25:37Z ===
+[hjob 2026-11-28T05:25:37Z] exit_code=0

@@ -1,0 +1,18 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes-agent head=39396c7d0903
+host-home-absent: yes
+PASS  T3a quiet hours hold the veto notice and pass the repair in its own message
+PASS  T3b the held notice goes out in the 07:00 batch (one batched message)
+PASS  T5a failing server -> sender-failed record (error, no accepted_at): {'id': 'msg-20261128061431-7a652c', 'kind': 'repair', 'ids': ['rp-t5'], 'error': 'telegram sendMessage: HTTP 500', 'at': '2026-11-28T06:14:31Z'}
+PASS  T5b retry after recovery records accepted_at (collector window closes)
+PASS  T4s-a hung STUB process stopped at its limit (4.8s, lock released, heartbeat written); the real run is T4 in the live phase
+PASS  T4s-b the next stub run starts normally after the kill
+PASS  T9a failed launch: exit 1, run record '/nonexistent/hermes: No such file or directory', trigger still due (events-waiting), no heartbeat written
+PASS  T9b once the command exists the same waiting events get their run
+PASS  T6 message from another chat id ignored (no mode write, no ack, no note)
+PASS  T7 7 token-shaped messages (plain, in a sentence, as 'no <x>' and 'overturn <x>') dropped unsaved: state folder searched for each, none found; each answered: 'not stored: that looked like a key or token. It was not saved anywhere; please change that key.'
+
+10 PASS, 0 FAIL
+phase quick rc=0

@@ -1,0 +1,21 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes on PATH for this account: no (rc 127)
+host-home-absent: yes
+--- tick 1: KANBAN_HOME=/tmp/runner-twin/estate STEWARD_HOME=/tmp/runner-twin/steward-home sh systemd/twin/run.sh launcher
+run finished: ok (exit 0)
+tick 1 exit=0
+--- tick 2: KANBAN_HOME=/tmp/runner-twin/estate STEWARD_HOME=/tmp/runner-twin/steward-home sh systemd/twin/run.sh launcher
+idle: no events waiting and the hour already swept
+tick 2 exit=0
+--- launcher-runs.jsonl, the run's session log, the heartbeat
+{"started_at":"2026-11-28T06:20:02Z","ended_at":"2026-11-28T06:20:16Z","reason":"events-waiting","exit":0,"outcome":"ok","killed":false,"run_limit_s":90.0,"log":"/tmp/runner-twin/steward-home/launcher/runs/20261128T062002Z.log"}
+== /tmp/runner-twin/steward-home/launcher/runs/20261128T062002Z.log
+# launcher run start=2026-11-28T06:20:02Z reason=events-waiting limit_s=90.0
+RIG-DONE
+TOOL-RESULT[0]: {"ok": true, "service": "fake-telegram", "healthy": true, "http_status": 200, "ms": 13, "error": null}
+
+heartbeat-steward: 1795846816
+control/ holds: events.jsonl heartbeat-steward mode.json 
+phase unit rc=0 (tick 1 must record outcome ok through run.sh; tick 2 must be idle)

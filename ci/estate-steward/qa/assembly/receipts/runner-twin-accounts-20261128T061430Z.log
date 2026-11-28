@@ -1,0 +1,39 @@
+=== RUNNER-TWIN-RECEIPT v1 card=t_d674f83d stamp=20261128T061430Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+hostname=hermes-estate-twin interpreter=Python 3.13.5 started-as-uid=0
+host-home-absent: yes
+host=hermes-estate-twin started-as-uid=0 python=3.13.5 runner=/opt/twin-runner
+
+U1 control files written by the runner as uid 1000 (umask 077), read by uid 1001
+  start (as the collector leaves it): mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0
+  steward-ctl pause                              rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=True
+  steward-ctl resume                             rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=False
+  the listener's pause (rc.set_pause)            rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=True
+  the listener's resume (rc.clear_pause)         rc=0 -> mode.json 0644 uid=1000 ; uid 1001 reads it: rc=0 paused=False
+  the launcher's heartbeat (rc.write_heartbeat)  rc=0 -> heartbeat-steward 0644 uid=1000 ; uid 1001 reads it: rc=0 1795846817
+PASS  U1: after pause, resume and the heartbeat as uid 1000 under umask 077, mode.json and heartbeat-steward are 0644 and uid 1001 reads both
+
+U2 a gateway process of the steward home owned by uid 1001; the launcher's stop as uid 1000
+  stand-in gateway pid=174787 uid=1001 HERMES_HOME=/tmp/runner-twin-accounts/steward-home
+  launcher.stop_home_gateways() as uid 1000 -> rc=0 {"stopped": [], "left": [], "unreadable": [174787]} 
+  the gateway process afterwards: still running
+  launcher._signal_client on that process group as uid 1000 -> rc=0 no exception 
+PASS  U2: the stop names pid 174787 as unreadable (not stopped, not counted as gone), leaves it running, and a group it may not signal raises nothing
+
+U3 the launcher as uid 1001 (the steward's account); control/ owned by uid 1000, shared group 2600
+  layout: control/ 0750 uid=1000 ; steward home 2750 uid=1001
+  control/ before: ['events.jsonl 1000:2600 0644', 'heartbeat-steward 1000:2600 0664', 'mode.json 1000:2600 0640']
+  uid 1001 creating a file in control/: rc=2 accounts/estate/steward/control/probe.txt: Permission denied ; reading mode.json: rc=0
+  hung run as uid 1001  : rc=1 '2), so it is not known whether one of them belongs to the steward home' ; record outcome=killed-at-limit daemon_stopped=[174829, 174830] daemon_left=[] unreadable=[174502] ; its daemon (pid [174829]) alive: [False] ; heartbeat fresh: True (1795846823)
+  failed run as uid 1001: rc=1 '2), so it is not known whether one of them belongs to the steward home' ; record outcome=failed daemon_stopped=[174868, 174869] unreadable=[174502] ; its daemon (pid [174868]) alive: [False] ; heartbeat fresh: True (1795846828)
+  another account's gateway that was up (exit 1 above is by design): pid=174502 uid=1000 alive=True cmd=/usr/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit
+  heartbeat-steward after both: 0664 uid=1000, same inode: True (written in place)
+  control/ after : ['events.jsonl 1000:2600 0644', 'heartbeat-steward 1000:2600 0664', 'mode.json 1000:2600 0640']
+  the launcher's own folder /tmp/runner-twin-accounts/steward-home-3/launcher: ['jobs 1001:2600 0755', 'launcher-runs.jsonl 1001:2600 0644', 'launcher-state.json 1001:2600 0644', 'launcher.lock 1001:2600 0644', 'runs 1001:2600 2755']
+  uid 1000 reads the failed-run records (/tmp/runner-twin-accounts/steward-home-3/launcher/jobs/steward-launcher/*/exit): rc=0 '-15 killed-at-limit\n1 failed\n'
+  steward-ctl status as uid 1000: rc=0 run_active=False last_runs=['killed-at-limit', 'failed'] 
+  steward-ctl pause as uid 1000: rc=0 -> mode.json 0644 uid=1000 ; next tick as uid 1001: rc=0 'run finished: ok (exit 0)' outcome=ok heartbeat fresh: True
+PASS  U3: run as uid 1001 the launcher stopped a hung run and a failed run, wrote only heartbeat-steward under control/ (in place, bits and owner kept; uid 1001 cannot create a file there), kept its own files in the steward home, and uid 1000 read its records and status; the two stopped runs exited 1 because another account's gateway was up in the shared twin (pids 174502: named in the records, not signalled)
+
+0 FAIL
+phase accounts rc=0

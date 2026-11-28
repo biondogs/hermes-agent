@@ -1,0 +1,10 @@
+[2026-11-28T05:19:15Z] QA assembled quick legs; hostname=hermes-estate-twin python=Python 3.13.5 hermes-agent-head=39396c7d0903
+[2026-11-28T05:19:42Z] collector baseline run rc=0 (13 checks)
+[2026-11-28T05:20:01Z] prime run rc=0 19s: run finished: ok (exit 0)
+[2026-11-28T05:20:01Z] === leg gateway
+[2026-11-28T05:20:09Z] gateways of this rig before the leg: estate=stopped 0 process(es) of /tmp/qa-q/estate steward=[]
+[2026-11-28T05:20:17Z] twin gateway 1 up: pid=164613 state=running
+RESULT PASS L6 the steward keeps running through a twin gateway restart :: gateway pid 164613 -> 166050 (state running) while the run was held mid-flight (restart took 7.9s); the run then finished: launcher rc=0 outcome=ok 150s; its unstick call after the restart succeeded: card t_88c32d3d now ready, receipts +1
+RESULT PASS L6b the next steward run after the gateway restart starts and ends ok :: launcher rc=0 outcome=ok 4s; run records now 3
+SUMMARY [["L6 the steward keeps running through a t", "PASS"], ["L6b the next steward run after the gatew", "PASS"]]
+[hjob 2026-11-28T05:23:24Z] exit_code=0

@@ -1,0 +1,6 @@
+[2026-11-28T05:20:08Z] QA assembled long leg idle; hostname=hermes-estate-twin python=Python 3.13.5 hermes-agent-head=39396c7d0903
+[2026-11-28T05:21:29Z] prime launcher tick rc=0 run finished: ok (exit 0)
+[2026-11-28T05:21:37Z] planted idle card t_d630d35a (created_at 2026-11-28T05:21:30Z) and heartbeating card t_d5e78148; 20-minute mark = 2026-11-28T05:41:30Z
+RESULT PASS L1 planted idle card is picked up within 2 minutes of the 20-minute mark :: planted 2026-11-28T05:21:30Z, mark 2026-11-28T05:41:30Z; card-idle event at 2026-11-28T05:41:38Z (+8 s from the mark); steward run started 2026-11-28T05:42:40Z (+70 s); receipt at 2026-11-28T05:42:44Z (+74 s); comment authors on the card=['estate-steward']; heartbeating card idle events=0; receipt={"at": "2026-11-28T05:42:44Z", "evidence": "card-idle event for this card", "undo": "none needed: a comment only; the card's state and assignee are unchanged", "what": "steward_card_fix software-co/t_d630d35a: note added", "why": "card idle 20 minutes: nobody is acting on it"}
+SUMMARY [["L1 planted idle card is picked up within 2 minutes", "PASS"]]
+[hjob 2026-11-28T05:43:00Z] exit_code=0

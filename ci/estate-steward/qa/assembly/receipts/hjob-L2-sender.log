@@ -1,0 +1,7 @@
+[2026-11-28T05:20:11Z] QA assembled long leg sender; hostname=hermes-estate-twin python=Python 3.13.5 hermes-agent-head=39396c7d0903
+[2026-11-28T05:20:49Z] fake Telegram switched to failing at 2026-11-28T05:20:49Z; sender sweeps and collector run every minute
+RESULT PASS L10a a failing sender demotes the steward to propose-only (15 minutes of failure) :: mode before=active; after 915 s of failure mode=propose-only demoted={"at": "2026-11-28T05:35:50Z", "detail": "sender failing since 2026-11-28T05:20:50Z", "prior_mode": "active", "reason": "sender-failed", "trigger": 5} updated_by=collector; failed send records=16 first at 2026-11-28T05:20:50Z; last={"id": "msg-20261128053550-66554d", "kind": "repair", "ids": ["qa-s1"], "error": "telegram sendMessage: HTTP 500", "at": "2026-11-28T05:35:50Z"}
+[2026-11-28T05:36:04Z] fake Telegram back at 2026-11-28T05:36:04Z
+RESULT PASS L10b the sender recovers: the held notice is delivered and the demotion is lifted :: after the bot came back: notice delivered=True (accepted records=1); mode propose-only -> active demoted=None, lifted 110 s after the bot returned; decisions=[]
+SUMMARY [["L10a a failing sender demotes the steward to propo", "PASS"], ["L10b the sender recovers: the held notice is deliv", "PASS"]]
+[hjob 2026-11-28T05:37:59Z] exit_code=0

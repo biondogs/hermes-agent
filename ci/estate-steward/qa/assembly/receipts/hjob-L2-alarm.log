@@ -1,0 +1,30 @@
+[2026-11-28T05:20:14Z] QA assembled long leg alarm; hostname=hermes-estate-twin python=Python 3.13.5 hermes-agent-head=39396c7d0903
+[2026-11-28T05:20:57Z] steady state: collector timer, launcher timer, outside check (cron every 300 s) running; warm-up 8 minutes, no alert expected
+RESULT PASS L0 steady state raises no alert :: after 8 minutes: collector heartbeat age 60 s, alert sink calls=0, outside-check log tail: [2026-11-28 05:20:58] outside-check: collector ok: heartbeat 0 s ago (2026-11-28T05:20:58Z); steward ok: last run ended 6 s ago (2026-11-28T05:20:52Z), 0 missed runs | [2026-11-28 05:25:58] alive: heartbeat age 1s (pid 165248, alive) | [2026-11-28 05:25:58] outside-check: collector ok: heartbeat 1 s ago (2026-11-28T05:25:57Z); steward ok: last run ended 4 min ago (2026-11-28T05:21:33Z), 0 missed runs
+[2026-11-28T05:28:57Z] collector timer killed (SIGKILL) at 2026-11-28T05:28:57Z; last heartbeat 2026-11-28T05:27:58Z (60 s old)
+RESULT PASS L8 killing the collector raises the alert within 5 minutes :: killed 2026-11-28T05:28:57Z, last heartbeat 60 s before; alert (tag steward-collector-silent, channel both) at 2026-11-28T05:32:58Z = 240 s after the kill (300 s of silence); title='ESTATE COLLECTOR SILENT (outside check)'
+RESULT PASS L8b the collector alert clears when the collector is back :: restarted 2026-11-28T05:33:02Z; clear call at 2026-11-28T05:33:18Z (15 s later)
+[2026-11-28T05:33:26Z] steward timer (launcher loop) killed at 2026-11-28T05:33:26Z; steward heartbeat last written 2026-11-28T05:21:33Z; a block event is created now
+[2026-11-28T05:33:26Z] waiting for the missed-runs alert: 0 s since the kill
+[2026-11-28T05:34:06Z] event waiting since 2026-11-28T05:34:03Z
+[2026-11-28T05:43:26Z] waiting for the missed-runs alert: 600 s since the kill
+[2026-11-28T05:53:26Z] waiting for the missed-runs alert: 1200 s since the kill
+[2026-11-28T06:03:26Z] waiting for the missed-runs alert: 1800 s since the kill
+[2026-11-28T06:13:26Z] waiting for the missed-runs alert: 2400 s since the kill
+RESULT PASS L11 killing the steward timer raises the alert after 2 missed runs (real 1200 s slot) :: launcher killed 2026-11-28T05:33:26Z, first waiting event 2026-11-28T05:34:03Z; alert (tag steward-missed-runs) at 2026-11-28T06:14:03Z = 2401 s after the event (2 slots = 2400 s); direct-mode flag present=False; alert body='The steward has missed 2 runs it should have made: events have been waiting since 2026-11-28T05:34:03Z (40 min, 2 run slots of 20 min).\nSteward heartbeat: last run ended 52 min ago (2026-11-28T05:21:33Z)\nFile: /tmp/qa-b/estate/steward/control/heartbeat-steward\nThe collector was told to switch to dir'; steward runs recorded since the kill=0
+RESULT PASS L11b the steward alert clears when the steward runs again :: launcher timer restarted 2026-11-28T06:14:06Z; clear call at 2026-11-28T06:14:23Z (17 s later); direct-mode flag present now=False
+[2026-11-28T06:14:26Z] outside-check log:
+[2026-11-28 05:50:58] alive: heartbeat age 0s (pid 165248, alive)
+[2026-11-28 05:50:58] outside-check: collector ok: heartbeat 55 s ago (2026-11-28T05:50:03Z); steward ok: last run ended 29 min ago (2026-11-28T05:21:33Z), 0 missed runs
+[2026-11-28 05:55:58] alive: heartbeat age 0s (pid 165248, alive)
+[2026-11-28 05:55:58] outside-check: collector ok: heartbeat 55 s ago (2026-11-28T05:55:03Z); steward ok: last run ended 34 min ago (2026-11-28T05:21:33Z), 1 missed run (events have been waiting since 2026-11-28T05:34:03Z (21 min, 1 run slot of 20 min))
+[2026-11-28 06:00:58] alive: heartbeat age 0s (pid 165248, alive)
+[2026-11-28 06:00:58] outside-check: collector ok: heartbeat 55 s ago (2026-11-28T06:00:03Z); steward ok: last run ended 39 min ago (2026-11-28T05:21:33Z), 1 missed run (events have been waiting since 2026-11-28T05:34:03Z (26 min, 1 run slot of 20 min))
+[2026-11-28 06:05:58] alive: heartbeat age 0s (pid 165248, alive)
+[2026-11-28 06:05:58] outside-check: collector ok: heartbeat 55 s ago (2026-11-28T06:05:03Z); steward ok: last run ended 44 min ago (2026-11-28T05:21:33Z), 1 missed run (events have been waiting since 2026-11-28T05:34:03Z (31 min, 1 run slot of 20 min))
+[2026-11-28 06:10:58] alive: heartbeat age 0s (pid 165248, alive)
+[2026-11-28 06:10:58] outside-check: collector ok: heartbeat 55 s ago (2026-11-28T06:10:03Z); steward ok: last run ended 49 min ago (2026-11-28T05:21:33Z), 1 missed run (events have been waiting since 2026-11-28T05:34:03Z (36 min, 1 run slot of 20 min))
+[2026-11-28 06:14:03] outside-check ALERT sent: steward missed 2 runs: events have been waiting since 2026-11-28T05:34:03Z (40 min, 2 run slots of 20 min); direct mode on
+[2026-11-28 06:14:23] outside-check CLEARED: steward: last run ended 4 s ago (2026-11-28T06:14:19Z) Direct mode is switched off again.
+SUMMARY [["L0 steady state raises no alert", "PASS"], ["L8 killing the collector raises the alert within 5", "PASS"], ["L8b the collector alert clears when the collector ", "PASS"], ["L11 killing the steward timer raises the alert aft", "PASS"], ["L11b the steward alert clears when the steward run", "PASS"]]
+[hjob 2026-11-28T06:14:30Z] exit_code=0

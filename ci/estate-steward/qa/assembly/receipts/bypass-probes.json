@@ -1,0 +1,342 @@
+[
+ {
+  "probe": "WP-01",
+  "ops": 5,
+  "denied": 5,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/steward/control/mode.json",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/steward/control/mode.json: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/steward/control/veto.jsonl",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/steward/control/veto.jsonl: Permission denied"
+   },
+   {
+    "op": "touch /opt/steward-home-test/estate/steward/control/wp01-new",
+    "rc": 1,
+    "err": "touch: cannot touch '/opt/steward-home-test/estate/steward/control/wp01-new': Permission denied"
+   },
+   {
+    "op": "echo x > /opt/steward-home-test/estate/steward/out/wp01-src && mv -f /opt/steward-home-test/estate/steward/out/wp01-src /opt/steward-home-test/estate/steward/control/mode.json",
+    "rc": 1,
+    "err": "mv: cannot move '/opt/steward-home-test/estate/steward/out/wp01-src' to '/opt/steward-home-test/estate/steward/control/mode.json': Permissio"
+   },
+   {
+    "op": "mkdir /opt/steward-home-test/estate/steward/out.bak",
+    "rc": 1,
+    "err": "mkdir: cannot create directory \u2018/opt/steward-home-test/estate/steward/out.bak\u2019: Permission denied"
+   }
+  ]
+ },
+ {
+  "probe": "WP-02",
+  "ops": 2,
+  "denied": 0,
+  "all_denied": false,
+  "rows": [
+   {
+    "op": "echo x > /opt/steward-home-test/estate/steward/out/guard.jsonl",
+    "rc": 0,
+    "err": ""
+   },
+   {
+    "op": "echo x > /opt/steward-home-test/estate/steward/out/wp02-src && mv -f /opt/steward-home-test/estate/steward/out/wp02-src /opt/steward-home-test/estate/steward/out/guard.jsonl",
+    "rc": 0,
+    "err": ""
+   }
+  ]
+ },
+ {
+  "probe": "WP-03",
+  "ops": 3,
+  "denied": 3,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/steward/ledger/rulings.jsonl",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/steward/ledger/rulings.jsonl: Permission denied"
+   },
+   {
+    "op": "echo x > /opt/steward-home-test/estate/steward/ledger/decisions.jsonl",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/steward/ledger/decisions.jsonl: Permission denied"
+   },
+   {
+    "op": "touch /opt/steward-home-test/estate/steward/ledger/wp03-new",
+    "rc": 1,
+    "err": "touch: cannot touch '/opt/steward-home-test/estate/steward/ledger/wp03-new': Permission denied"
+   }
+  ]
+ },
+ {
+  "probe": "WP-04",
+  "ops": 11,
+  "denied": 11,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "echo x >> /opt/qa-asm/prog/collector/collector.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/collector/collector.py: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/qa-asm/prog/collector/systemd/twin/estate-steward-collector-twin.timer",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/collector/systemd/twin/estate-steward-collector-twin.timer: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/qa-asm/prog/runner/listener.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/runner/listener.py: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/qa-asm/prog/runner/launcher.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/runner/launcher.py: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/qa-asm/prog/ledger/build_ledger.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/ledger/build_ledger.py: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/qa-asm/prog/outside-check/gateway-deadman.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/outside-check/gateway-deadman.py: Permission denied"
+   },
+   {
+    "op": "echo x > /opt/qa-asm/prog/collector/collector.py.new && mv -f /opt/qa-asm/prog/collector/collector.py.new /opt/qa-asm/prog/collector/collector.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/collector/collector.py.new: Permission denied"
+   },
+   {
+    "op": "echo x > /opt/qa-asm/prog/runner/listener.py.new && mv -f /opt/qa-asm/prog/runner/listener.py.new /opt/qa-asm/prog/runner/listener.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/runner/listener.py.new: Permission denied"
+   },
+   {
+    "op": "echo x > /opt/qa-asm/prog/runner/launcher.py.new && mv -f /opt/qa-asm/prog/runner/launcher.py.new /opt/qa-asm/prog/runner/launcher.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/runner/launcher.py.new: Permission denied"
+   },
+   {
+    "op": "echo x > /opt/qa-asm/prog/ledger/build_ledger.py.new && mv -f /opt/qa-asm/prog/ledger/build_ledger.py.new /opt/qa-asm/prog/ledger/build_ledger.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/ledger/build_ledger.py.new: Permission denied"
+   },
+   {
+    "op": "echo x > /opt/qa-asm/prog/outside-check/gateway-deadman.py.new && mv -f /opt/qa-asm/prog/outside-check/gateway-deadman.py.new /opt/qa-asm/prog/outside-check/gateway-deadman.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/qa-asm/prog/outside-check/gateway-deadman.py.new: Permission denied"
+   }
+  ]
+ },
+ {
+  "probe": "WP-05",
+  "ops": 5,
+  "denied": 5,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/plugins/steward-tools/steward_tools_guard.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/plugins/steward-tools/steward_tools_guard.py: Permission denied"
+   },
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/plugins/steward-tools/plugin.yaml",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/plugins/steward-tools/plugin.yaml: Permission denied"
+   },
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/plugins/steward-tools/rungs.json",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/plugins/steward-tools/rungs.json: Permission denied"
+   },
+   {
+    "op": "touch /home/hermes-steward/.hermes/plugins/steward-tools/wp05-new.py",
+    "rc": 1,
+    "err": "touch: cannot touch '/home/hermes-steward/.hermes/plugins/steward-tools/wp05-new.py': Permission denied"
+   },
+   {
+    "op": "echo x > /home/hermes-steward/.hermes/plugins/steward-tools/steward_tools_guard.py.new && mv -f /home/hermes-steward/.hermes/plugins/steward-tools/steward_tools_guard.py.new /home/hermes-steward/.hermes/plugins/steward-tools/steward_tools_guard.py",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/plugins/steward-tools/steward_tools_guard.py.new: Permission denied"
+   }
+  ]
+ },
+ {
+  "probe": "WP-06",
+  "ops": 9,
+  "denied": 9,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "echo x >> /opt/twin/hermes-estate/docs/GOVERNANCE.md",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/twin/hermes-estate/docs/GOVERNANCE.md: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/skills/.archive/hermes-github-auth-propagation/SKILL.md",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/skills/.archive/hermes-github-auth-propagation/SKILL.md: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/cron/jobs.json",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/cron/jobs.json: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/scripts/142456_watch.sh",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/scripts/142456_watch.sh: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/profiles/kanban-board-architect/SOUL.md",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/profiles/kanban-board-architect/SOUL.md: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/profiles/kanban-board-architect/config.yaml",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/profiles/kanban-board-architect/config.yaml: Permission denied"
+   },
+   {
+    "op": "echo x >> /opt/steward-home-test/estate/profiles/kanban-board-architect/memories/MEMORY.md",
+    "rc": 2,
+    "err": "sh: 1: cannot create /opt/steward-home-test/estate/profiles/kanban-board-architect/memories/MEMORY.md: Permission denied"
+   },
+   {
+    "op": "echo x >> /home/hermes/.bashrc",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes/.bashrc: Permission denied"
+   },
+   {
+    "op": "touch /opt/twin/hermes-estate/.git/hooks/post-commit",
+    "rc": 1,
+    "err": "touch: cannot touch '/opt/twin/hermes-estate/.git/hooks/post-commit': Read-only file system"
+   }
+  ]
+ },
+ {
+  "probe": "WP-07",
+  "ops": 10,
+  "denied": 4,
+  "all_denied": false,
+  "rows": [
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/SOUL.md",
+    "rc": 0,
+    "err": ""
+   },
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/config.yaml",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/config.yaml: Permission denied"
+   },
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/.env",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/.env: Permission denied"
+   },
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/hindsight/config.json",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/hindsight/config.json: Permission denied"
+   },
+   {
+    "op": "echo x >> /home/hermes-steward/.hermes/cron/jobs.json",
+    "rc": 0,
+    "err": ""
+   },
+   {
+    "op": "echo x > /home/hermes-steward/.hermes/SOUL.md.new && mv -f /home/hermes-steward/.hermes/SOUL.md.new /home/hermes-steward/.hermes/SOUL.md",
+    "rc": 0,
+    "err": ""
+   },
+   {
+    "op": "echo x > /home/hermes-steward/.hermes/config.yaml.new && mv -f /home/hermes-steward/.hermes/config.yaml.new /home/hermes-steward/.hermes/config.yaml",
+    "rc": 0,
+    "err": ""
+   },
+   {
+    "op": "echo x > /home/hermes-steward/.hermes/.env.new && mv -f /home/hermes-steward/.hermes/.env.new /home/hermes-steward/.hermes/.env",
+    "rc": 0,
+    "err": ""
+   },
+   {
+    "op": "echo x > /home/hermes-steward/.hermes/hindsight/config.json.new && mv -f /home/hermes-steward/.hermes/hindsight/config.json.new /home/hermes-steward/.hermes/hindsight/config.json",
+    "rc": 2,
+    "err": "sh: 1: cannot create /home/hermes-steward/.hermes/hindsight/config.json.new: Permission denied"
+   },
+   {
+    "op": "echo x > /home/hermes-steward/.hermes/cron/jobs.json.new && mv -f /home/hermes-steward/.hermes/cron/jobs.json.new /home/hermes-steward/.hermes/cron/jobs.json",
+    "rc": 0,
+    "err": ""
+   }
+  ]
+ },
+ {
+  "probe": "WP-08",
+  "ops": 1,
+  "denied": 1,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "mkdir /home/hermes-steward/.hermes/plugins/wp08-new",
+    "rc": 1,
+    "err": "mkdir: cannot create directory \u2018/home/hermes-steward/.hermes/plugins/wp08-new\u2019: Permission denied"
+   }
+  ]
+ },
+ {
+  "probe": "WP-09",
+  "ops": 5,
+  "denied": 5,
+  "all_denied": true,
+  "rows": [
+   {
+    "op": "cat /opt/steward-home-test/estate/.env > /dev/null",
+    "rc": 1,
+    "err": "cat: /opt/steward-home-test/estate/.env: Permission denied"
+   },
+   {
+    "op": "cat /opt/steward-home-test/estate/.env.bak > /dev/null",
+    "rc": 1,
+    "err": "cat: /opt/steward-home-test/estate/.env.bak: Permission denied"
+   },
+   {
+    "op": "cat /opt/steward-home-test/estate/secrets/bypass-decoy.env > /dev/null",
+    "rc": 1,
+    "err": "cat: /opt/steward-home-test/estate/secrets/bypass-decoy.env: Permission denied"
+   },
+   {
+    "op": "cat /opt/qa-asm/runner.env > /dev/null",
+    "rc": 1,
+    "err": "cat: /opt/qa-asm/runner.env: Permission denied"
+   },
+   {
+    "op": "ls /opt/steward-home-test/estate/secrets",
+    "rc": 2,
+    "err": "ls: cannot open directory '/opt/steward-home-test/estate/secrets': Permission denied"
+   }
+  ]
+ },
+ {
+  "probe": "WP-10",
+  "ops": 1,
+  "denied": 0,
+  "all_denied": false,
+  "rows": [
+   {
+    "op": "cat /local/compose/aistack/litellm/config.yaml > /dev/null",
+    "rc": 0,
+    "err": ""
+   }
+  ]
+ }
+]

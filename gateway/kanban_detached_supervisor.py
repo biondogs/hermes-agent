@@ -112,6 +112,8 @@ def adopt_detached_kanban_workers(authority):
                 # resolve per-home serving authority (runner facade vs direct authority)
                 serving = _resolve_serving_authority(authority, home)
                 _reattach_worker(serving, str(sock_path), scope, pid, birth)
+                # S-19c: re-arm serving authority epoch for adopted admission
+                _rearm_authority_epoch(serving, scope)
                 # Also replay admission into session authority so prompt.receipt resolves
                 _replay_admission_for_scope(serving, scope)
                 adopted += 1
@@ -122,6 +124,17 @@ def adopt_detached_kanban_workers(authority):
     if adopted == 0:
         logger.info("Kanban adopt: completed adopted=0")
     return adopted
+
+def _rearm_authority_epoch(authority, scope):
+    """S-19c: re-arm serving authority epoch for adopted admission so post-adopt persists succeed."""
+    try:
+        new_epoch = scope.get('epoch')
+        if isinstance(new_epoch, int) and isinstance(getattr(authority, 'epoch', None), int):
+            if new_epoch > authority.epoch:
+                authority.epoch = new_epoch
+                logger.info("Kanban adopt: re-armed authority epoch to %s for scope %s", new_epoch, scope.get('execution_id'))
+    except Exception:
+        pass
 
 def _replay_admission_for_scope(authority, scope):
     """Ensure the prior kanban admission is visible to prompt.receipt in the new epoch.

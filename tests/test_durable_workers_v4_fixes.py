@@ -1688,41 +1688,111 @@ def test_v23_pending_tool_result_persistence_blocks_recovery(tmp_path):
                     self._current_streamed_assistant_text = ''
                     self._tool_guardrail_halt_decision = None
                     self._drain_pending_steer = lambda: None
-                    self._drain_leftover_steer = None
+                    self._drain_leftover_steer = lambda: None
                     self._response_was_previewed = False
                     self._reused_response_text = None
                     self._interrupt_message = None
                     self.session_id = 'sess-v23b'
                     self.model = 'test'
+                    self.provider = 'test'
+                    self.base_url = ''
                     self.context_compressor = type('cc', (), {'last_prompt_tokens': 0, 'last_real_prompt_tokens': 0})()
                     self.request_overrides = {}
-                    for k in ['session_cost','session_tokens']:
-                        setattr(self, f'session_{k}', 0)
+                    self.max_iterations = 10
+                    from unittest.mock import MagicMock
+                    self.iteration_budget = MagicMock(remaining=10)
+                    for k in ['session_cost','session_tokens','session_input_tokens','session_output_tokens','session_cache_read_tokens','session_cache_write_tokens','session_reasoning_tokens','session_prompt_tokens','session_completion_tokens','session_total_tokens','session_estimated_cost_usd','session_cost_status','session_cost_source']:
+                        setattr(self, k, 0)
+                    self._last_turn_usage = None
+                    self._turn_preflight_display_snapshot = None
+                    self._turn_received_provider_response = False
+                    self._stream_callback = None
+                    self._skill_nudge_interval = 0
+                    self._iters_since_skill = 0
+                    self.valid_tool_names = []
+                    self.platform = ''
+                    self._memory_manager = None
+                def _sync_external_memory_for_turn(self, *a, **kw): pass
+                def shutdown_memory_provider(self, *a, **kw): pass
+                def release_clients(self, *a, **kw): pass
                 def _turn_completion_explainer_enabled(self): return False
                 def _format_turn_completion_explanation(self, *a, **kw): return None
                 def _save_trajectory(self, *a, **kw): pass
                 def _cleanup_task_resources(self, *a, **kw): pass
                 def clear_interrupt(self): pass
                 def _persist_session(self, *a, **kw): pass
+                def _emit_diagnostic_status(self, *a, **kw): pass
+                def _safe_print(self, *a, **kw): pass
+                def _drop_trailing_empty_response_scaffolding(self, *a, **kw): pass
+                def _recover_final_from_stream(self, *a, **kw): return (None, False)
             agent = FakeAgent()
             messages = [{'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'x'}}]}, {'role': 'tool', 'tool_call_id': '1', 'content': 'result'}]
-            conversation_history = []
-            result = finalize_turn(agent, messages, conversation_history, user_message='hi', interrupted=False, effective_task_id=None, turn_id='t1', api_call_count=1)
+            result = finalize_turn(agent, final_response=None, api_call_count=1, interrupted=False, failed=False, messages=messages, conversation_history=[], effective_task_id=None, turn_id='t1', user_message='hi', original_user_message='hi', _should_review_memory=False, _turn_exit_reason='unknown')
             assert result['turn_exit_reason'].startswith('pending_tool_result'), f"must be pending_tool_result variant, got {result.get('turn_exit_reason')}"
             assert 'WorkerPersistenceError' in result.get('error','') or 'worker_persistence' in result.get('failure_reason',''), f"error must carry persistence, got {result}"
             assert result.get('failure_retryable') is False or 'session_persistence_failed' in result.get('failure_reason',''), f"must be non-retryable persistence, got {result}"
-            # This must NOT be recoverable as provider failure
             assert should_recover_turn(result, attempt=0, task_id='t_test_v23b') is False, f"persistence abort must not recover, got should_recover True for {result}"
-            # Without propagation (clear cause), same shape should be recoverable (loop_error)
             agent2 = FakeAgent()
             agent2._last_persistence_error_cause = None
-            result2 = finalize_turn(agent2, [{'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'x'}}]}, {'role': 'tool', 'tool_call_id': '1', 'content': 'x'}], [], user_message='hi', interrupted=False, effective_task_id=None, turn_id='t1', api_call_count=1)
+            messages2 = [{'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'x'}}]}, {'role': 'tool', 'tool_call_id': '1', 'content': 'x'}]
+            result2 = finalize_turn(agent2, final_response=None, api_call_count=1, interrupted=False, failed=False, messages=messages2, conversation_history=[], effective_task_id=None, turn_id='t1', user_message='hi', original_user_message='hi', _should_review_memory=False, _turn_exit_reason='unknown')
             assert result2['turn_exit_reason'] == 'pending_tool_result'
             assert result2.get('failure_reason') == 'loop_error'
-            # This loop_error without persistence should be recoverable (retryable)
             assert result2.get('failed') is True and result2.get('failure_retryable') is True
         finally:
             os.environ.pop('HERMES_KANBAN_TASK', None)
             os.environ.pop('HERMES_KANBAN_TURN_RECOVERY', None)
     finally:
         _guard.HomeIOGuard.check = _orig
+
+def test_v24_post_reconnect_strand_redrains(tmp_path):
+    """v24 S-19a re-arm: entry stranded AFTER successful adopt must re-drain."""
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+        from agent.managed_worker import WorkerControls
+        import io, types, threading, time, json
+        scope = {'session_id': 's24a', 'execution_id': 'admission-worker:s24a', 'epoch': 1, 'generation': 1, 'pid': 99993, 'birth': 'b', 'profile_id': '/tmp/home'}
+        def rpc(method, **params):
+            assert params.get('epoch') == 2, f"re-drain must use epoch 2, got {params.get('epoch')}"
+            return {'ok': True, 'count': 1, 'annotations': []}
+        store = RuntimeSessionStore(rpc, scope, tmp_path / "outbox24a", adopted={'execution_id': 'admission-worker:s24a', 'session_id': 's24a', 'generation': 1, 'owner_epoch': 1, 'status': 'running'})
+        fake_agent = types.SimpleNamespace(_session_db=store)
+        channel = types.SimpleNamespace(send=lambda *a, **kw: None, stream=io.BytesIO())
+        controls = WorkerControls.__new__(WorkerControls)
+        controls.channel = channel; controls.route = 'r'; controls.scope = dict(scope); controls.agent = fake_agent
+        controls.detached = True; controls.attached = threading.Event()
+        frame = {'type': 'reconnect', 'execution_id': 'admission-worker:s24a', 'generation': 1, 'owner_epoch': 2}
+        controls._reconnect(frame)
+        # Simulate strand appearing 0.5s after drain (t+3.9 pattern): manually append pending with epoch 2
+        time.sleep(0.3)
+        # Inject stranded entry directly into journal (as if turn.renew failed before re-drain)
+        with store.lock:
+            store.journal['pending'].append({'sequence': store.journal['next_sequence'], 'operation': 'turn.renew', 'payload': {'holder': 'test'}})
+            store.journal['next_sequence'] += 1
+            store._save(store.journal)
+            store.failure = 'pending_receipt'
+        # Wait for background re-drain (polls every 1s, 30s deadline)
+        time.sleep(2.5)
+        assert len(store.journal['pending']) == 0, f"re-drain must have cleared stranded entry, got {store.journal['pending']}"
+    finally:
+        _guard.HomeIOGuard.check = _orig
+        import contextlib
+        with contextlib.suppress(Exception):
+            store._outbox_owner.close()
+            store.close()
+
+def test_v24_authority_epoch_rearm(tmp_path):
+    """v24 S-19c: adopting must re-arm serving authority epoch to successor epoch."""
+    from gateway.kanban_detached_supervisor import _rearm_authority_epoch
+    import types
+    authority = types.SimpleNamespace(epoch=1, sessions={})
+    scope = {'epoch': 2, 'execution_id': 'admission-worker:s24c', 'session_id': 's24c', 'generation': 1}
+    _rearm_authority_epoch(authority, scope)
+    assert authority.epoch == 2, f"authority epoch must be re-armed to 2, got {authority.epoch}"
+    # Idempotent: lower epoch must not regress
+    scope_old = {'epoch': 1, 'execution_id': 'admission-worker:s24c', 'session_id': 's24c', 'generation': 1}
+    _rearm_authority_epoch(authority, scope_old)
+    assert authority.epoch == 2

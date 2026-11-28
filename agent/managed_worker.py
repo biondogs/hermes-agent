@@ -343,8 +343,43 @@ class WorkerControls:
                         store.retry_pending()
                 except Exception:
                     logger.warning("managed_worker reconnect drain failed", exc_info=True)
+                # S-19a re-arm: if stranded entry appears AFTER this drain, re-drain with bounded retry
+                try:
+                    self._spawn_post_reconnect_drain(store)
+                except Exception:
+                    pass
         self.detached = False
         self.attached.set()
+
+    def _post_reconnect_drain(self, store):
+        """S-19a: bounded re-drain if pending appears after the one-shot drain."""
+        import time as _t
+        deadline = _t.monotonic() + 30
+        while _t.monotonic() < deadline:
+            _t.sleep(1.0)
+            try:
+                if getattr(store, 'journal', None) and store.journal.get('pending'):
+                    try:
+                        store.retry_pending()
+                    except Exception:
+                        logger.warning("managed_worker reconnect re-drain failed", exc_info=True)
+                    return
+                # also check failure sticky pending_receipt
+                if getattr(store, 'failure', None) and 'pending_receipt' in str(store.failure):
+                    try:
+                        store.retry_pending()
+                    except Exception:
+                        logger.warning("managed_worker reconnect re-drain failed", exc_info=True)
+                    return
+            except Exception:
+                pass
+            # if still no pending after deadline, exit
+        return
+
+    def _spawn_post_reconnect_drain(self, store):
+        import threading as _th
+        t = _th.Thread(target=self._post_reconnect_drain, args=(store,), name='reconnect-redrain', daemon=True)
+        t.start()
 
     def _pump(self):
         """Read control frames until finish (True); EOF/OSError propagate to ``read``."""

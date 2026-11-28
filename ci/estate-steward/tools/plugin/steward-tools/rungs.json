@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "milestone": "M1a",
+  "note": "The rung list. The steward tools and the guard read this file before every call; if it cannot be read, every call is refused. A tool or action that is not named here is refused. Changing this file is rung 3 (design 3.3, P18).",
+  "read_actions": [
+    "steward_job_status",
+    "steward_service_health",
+    "steward_hub_query",
+    "steward_git_log",
+    "steward_cron_list"
+  ],
+  "rung1_actions": [
+    "steward_card_unstick",
+    "steward_job_rerun",
+    "steward_card_archive_done",
+    "steward_card_close_duplicate",
+    "steward_card_fix"
+  ],
+  "rung1_releasing_actions": [
+    "steward_card_unstick",
+    "steward_job_rerun",
+    "steward_card_close_duplicate"
+  ],
+  "unstick_block_kinds": ["transient"],
+  "native_read_tools": [
+    "read_file",
+    "search_files",
+    "skill_view",
+    "skills_list",
+    "hindsight_recall",
+    "hindsight_reflect",
+    "tool_search",
+    "tool_describe",
+    "tool_call"
+  ],
+  "native_out_write_tools": ["write_file", "patch"],
+  "native_memory_write_tools": ["hindsight_retain"],
+  "native_kanban_read_tools": ["kanban_show", "kanban_list", "kanban_attachments"],
+  "native_kanban_write_tools": [],
+  "native_kanban_releasing_tools": [
+    "kanban_unblock",
+    "kanban_complete",
+    "kanban_archive",
+    "kanban_request_changes"
+  ]
+}

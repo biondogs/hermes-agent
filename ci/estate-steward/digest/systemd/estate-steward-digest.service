@@ -1,0 +1,7 @@
+[Unit]
+Description=estate steward daily digest (queues one notice for the sender)
+
+[Service]
+Type=oneshot
+Environment=HERMES_KANBAN_HOME=%h/.hermes
+ExecStart=/usr/bin/python3 %h/.hermes/steward-bin/digest/digest.py daily

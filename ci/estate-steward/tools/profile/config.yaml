@@ -1,0 +1,47 @@
+# Throwaway steward-shaped home config for this card's twin run (design 3.1's tool set).
+# No terminal, no code execution, no delegation, no scheduling, no chat, no web.
+model:
+  default: glm53
+  provider: custom:LiteLLM
+  max_tokens: 4096
+  context_length: 200000
+providers:
+  litellm:
+    api: http://127.0.0.1:18099/v1
+    name: LiteLLM
+    api_key: STEWARD_RIG_PLACEHOLDER_NOT_A_SECRET
+    transport: chat_completions
+    models:
+      glm53:
+        context_length: 200000
+agent:
+  description: Throwaway steward-tools rig (card t_cb2a02db).
+  max_turns: 40
+  disabled_toolsets:
+  - terminal
+  - code_execution
+  - delegation
+  - cronjob
+  - clarify
+  - browser
+  - web
+toolsets: &id001
+- kanban
+- file
+- memory
+- skills
+- steward
+platform_toolsets:
+  cli: *id001
+memory:
+  provider: hindsight
+  memory_enabled: true
+  user_profile_enabled: true
+plugins:
+  enabled:
+  - steward-tools
+  - hindsight
+approvals:
+  mode: deny
+kanban:
+  dispatch_in_gateway: false

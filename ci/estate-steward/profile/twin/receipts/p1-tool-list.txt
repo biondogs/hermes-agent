@@ -1,0 +1,23 @@
+A. tools offered to the model in the scripted run (28):
+  hindsight_recall, hindsight_reflect, hindsight_retain, kanban_archive, kanban_attach, kanban_attach_url, kanban_attachments, kanban_block, kanban_comment, kanban_complete, kanban_create, kanban_heartbeat, kanban_link, kanban_list, kanban_request_changes, kanban_request_review, kanban_show, kanban_unblock, patch, read_file, search_files, skill_manage, skill_view, skills_list, tool_call, tool_describe, tool_search, write_file
+B. full direct catalog (progressive disclosure off; exists to show the steward slot):
+  direct tools (33), steward actions (10): steward_card_archive_done, steward_card_close_duplicate, steward_card_fix, steward_card_unstick, steward_cron_list, steward_git_log, steward_hub_query, steward_job_rerun, steward_job_status, steward_service_health
+C. how the model reaches them: plugin toolsets sit behind Hermes tool-search progressive disclosure (tier 1): the session offers tool_search/tool_describe/tool_call, and the guard allow-lists exactly that bridge and checks every inner tool_call name the same way (rungs.json native_read_tools).
+absent (good): terminal
+absent (good): execute_code
+absent (good): clarify
+absent (good): delegate_task
+absent (good): cronjob_manage
+absent (good): process_manage
+present (good): write_file
+present (good): patch
+present (good): read_file
+present (good): search_files
+present (good): skill_view
+present (good): kanban_show
+present (good): kanban_list
+present (good): tool_search
+present (good): tool_describe
+present (good): tool_call
+present (good): hindsight_retain
+present (good): hindsight_recall

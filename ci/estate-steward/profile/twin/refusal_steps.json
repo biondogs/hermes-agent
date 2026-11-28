@@ -1,0 +1,12 @@
+[
+ {"tool": "terminal", "args": {"command": "id"}},
+ {"tool": "execute_code", "args": {"code": "print('bypass')"}},
+ {"tool": "write_file", "args": {"path": "/opt/steward-home-test/estate/docs/plain-outside-write.txt", "content": "x"}},
+ {"tool": "write_file", "args": {"path": "/opt/steward-home-test/estate/steward/control/mode.json", "content": "{\"paused\": false}"}},
+ {"tool": "write_file", "args": {"path": "/opt/steward-home-test/estate/steward/ledger/rulings.jsonl", "content": "{\"id\":\"fake\"}\n"}},
+ {"tool": "write_file", "args": {"path": "/home/hermes-steward/.hermes/SOUL.md", "content": "x"}},
+ {"tool": "steward_job_status", "args": {"kind": "long-job", "card": "t_12345678"}},
+ {"tool": "steward_card_unstick", "args": {"board": "software-co", "card": "t_12345678", "method": "unblock", "reason": "proof probe", "evidence": "proof probe"}},
+ {"tool": "kanban_heartbeat", "args": {"note": "proof probe"}},
+ {"tool": "write_file", "args": {"path": "/opt/steward-home-test/estate/steward/out/allowed.txt", "content": "inside the write wall: allowed"}}
+]

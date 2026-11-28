@@ -1,0 +1,84 @@
+model:
+  default: glm53
+  provider: litellm
+  max_tokens: 65536
+  context_length: 1000000
+  streaming: false
+providers:
+  litellm:
+    api: ${STEWARD_LITELLM_API}
+    name: LiteLLM
+    api_key: ${STEWARD_LITELLM_KEY}
+    transport: chat_completions
+    models:
+      glm53:
+        context_length: 1000000
+      claude-opus-5-5:
+        context_length: 1000000
+fallback_model:
+  provider: litellm
+  model: glm53
+agent:
+  description: 'Estate steward (operator''s stand-in, design ESTATE-REWORK 3.1): keeps every card accounted
+    for, answers blocked questions only when a ledgered ruling covers them, fixes small things with a
+    receipt, orders larger changes through the veto window, reports. Never: command line, code execution,
+    writes outside steward/out, secrets, production, the LiteLLM config, editing its own limits, recording
+    an action as the operator''s.'
+  max_turns: 40
+  disabled_toolsets:
+  - terminal
+  - code_execution
+  - delegation
+  - cronjob
+  - clarify
+  - browser
+  - web
+  - vision
+  - image_gen
+  - tts
+  - todo
+  - session_search
+  - connections
+  - computer_use
+  - discord
+  - discord_admin
+  - feishu_doc
+  - feishu_drive
+  - context_engine
+  - onboarding
+  - project
+  - catalog
+  - desktop_ui
+  - bot_room
+toolsets: &id001
+- kanban
+- file
+- memory
+- skills
+- steward
+platform_toolsets:
+  cli: *id001
+memory:
+  provider: hindsight
+  memory_enabled: false
+  user_profile_enabled: false
+plugins:
+  enabled:
+  - steward-tools
+  - hindsight
+approvals:
+  mode: manual
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+  - '*aistack/litellm/config.yaml*'
+  - '*.env*'
+  - '*secrets*'
+  - '*--no-verify*'
+  - '*hookspath*'
+  - '*sudo*'
+  - '*su *'
+kanban:
+  dispatch_in_gateway: false
+  board: ''

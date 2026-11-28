@@ -1,0 +1,15 @@
+{
+  "note": "Instance data for the steward's read actions: the fixed lists a service name, a hub part and a repository name are checked against. These are the estate twin's values. The live estate's values are set when the plugin is installed there (a go-live step, not part of this card).",
+  "services": {
+    "mock-model": {"url": "http://mock-model:8080/health"},
+    "fake-telegram": {"url": "http://fake-telegram:8081/health"}
+  },
+  "hub": {
+    "prometheus": {"url": "http://127.0.0.1:19090"},
+    "alertmanager": {"url": "http://127.0.0.1:19093"}
+  },
+  "repos": {
+    "hermes-agent": "/opt/twin/hermes-agent",
+    "hermes-estate": "/opt/twin/hermes-estate"
+  }
+}

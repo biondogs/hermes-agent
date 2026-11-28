@@ -1,0 +1,14 @@
+{
+  "mode": "local_external",
+  "apiKey": "__TWIN_PLACEHOLDER__",
+  "api_url": "http://127.0.0.1:18888",
+  "bank_id": "hb-steward",
+  "banks": {
+    "hermes": {
+      "bankId": "hb-steward",
+      "budget": "mid",
+      "enabled": true
+    }
+  },
+  "recall_budget": "mid"
+}

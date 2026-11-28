@@ -1,0 +1,5 @@
+#!/bin/bash
+# The twin image could not install the `hermes` console script offline (its build needs
+# setuptools==84.1.0, which is not in the image), so call the module the console script calls.
+export PYTHONPATH=/opt/twin/hermes-agent${PYTHONPATH:+:$PYTHONPATH}
+exec /usr/bin/python3 -m hermes_cli.main "$@"

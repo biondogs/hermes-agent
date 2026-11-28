@@ -1,0 +1,9 @@
+{
+ "note": "M0 baseline (card t_64c2a769, branch estate-steward/baseline, run of record 2026-11-27T16:04:42Z, report ci/estate-steward/baseline/M0-BASELINE.md). Lines the M0 report did not measure are left empty.",
+ "lines": {
+  "phone_messages": "21 to 72 a day, mean about 47 over 7 days (all sending scripts)",
+  "idle": "63 cards idle more than 20 minutes at one read (snapshot; card-hours COVERAGE_GAP in M0)",
+  "block_waits": "not his, 90th percentile per board over 30 days: 69683 s to 766944 s (every board with history above the 1800 s target)",
+  "drift": "3 open (canon-check 0; custodian-fleet-scan 2 known and 1 new)"
+ }
+}

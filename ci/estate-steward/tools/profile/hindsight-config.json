@@ -1,0 +1,9 @@
+{
+  "mode": "local_external",
+  "apiKey": "STEWARD_RIG_PLACEHOLDER_NOT_A_SECRET",
+  "timeout": 20,
+  "api_url": "http://127.0.0.1:18888",
+  "bank_id": "hb-steward",
+  "banks": {"hermes": {"bankId": "hb-steward", "budget": "low", "enabled": true}},
+  "recall_budget": "low"
+}

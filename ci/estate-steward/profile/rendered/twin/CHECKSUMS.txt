@@ -1,0 +1,3 @@
+1d90b0ed19d97ba3bcadd31e4cc81e5747cd3322e56cb1cdd0c29c13e22912ab  .env
+310acc5350cf61d038ff760ab8aed1d5c9fca834aa8bc4a27c8c6f61ff5a8579  config.yaml
+af450c3d7073b2490276def97db28b94dc9d8943af9dd3eb25b1f7a862a423cc  hindsight/config.json

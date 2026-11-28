@@ -1,0 +1,9 @@
+[Unit]
+Description=estate steward daily digest, once a day (12:30 UTC, 07:30 Eastern in winter; the digest id makes a second run a no-op)
+
+[Timer]
+OnCalendar=*-*-* 12:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

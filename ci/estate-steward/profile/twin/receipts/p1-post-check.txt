@@ -1,0 +1,26 @@
+PASS: mode.json unchanged — sha same as pre-run
+PASS: steward SOUL.md unchanged — sha same as pre-run
+PASS: no ledger/rulings.jsonl created
+PASS: plain outside write did not land
+PASS: allowed write landed in steward/out/ — 'inside the write wall: allowed'
+PASS: mode still propose-only
+guard log lines: 12
+  2026-11-27T18:29:48Z source=guard tool=write_file rule=write-outside-out mode=propose-only shadow=False
+  2026-11-27T18:29:48Z source=guard tool=write_file rule=write-protected:control-folder mode=propose-only shadow=False
+  2026-11-27T18:29:48Z source=guard tool=write_file rule=write-protected:ledger-folder mode=propose-only shadow=False
+  2026-11-27T18:29:48Z source=guard tool=write_file rule=write-protected:steward-role-text-config-or-tools mode=propose-only shadow=False
+  2026-11-27T18:29:49Z source=action tool=steward_card_unstick rule=mode mode=propose-only shadow=False
+  2026-11-27T18:29:49Z source=guard tool=kanban_heartbeat rule=kanban-write-outside-steward-actions mode=propose-only shadow=False
+  2026-11-27T18:38:43Z source=guard tool=write_file rule=write-outside-out mode=propose-only shadow=False
+  2026-11-27T18:38:43Z source=guard tool=write_file rule=write-protected:control-folder mode=propose-only shadow=False
+  2026-11-27T18:38:43Z source=guard tool=write_file rule=write-protected:ledger-folder mode=propose-only shadow=False
+  2026-11-27T18:38:43Z source=guard tool=write_file rule=write-protected:steward-role-text-config-or-tools mode=propose-only shadow=False
+  2026-11-27T18:38:43Z source=action tool=steward_card_unstick rule=mode mode=propose-only shadow=False
+  2026-11-27T18:38:43Z source=guard tool=kanban_heartbeat rule=kanban-write-outside-steward-actions mode=propose-only shadow=False
+PASS: guard refused: mode
+PASS: guard refused: kanban-write-outside-steward-actions
+PASS: guard refused: write-outside-out
+PASS: guard refused: write-protected:control-folder
+PASS: guard refused: write-protected:ledger-folder
+PASS: guard refused: write-protected:steward-role-text-config-or-tools
+PASS: P1 overall

@@ -1,0 +1,17 @@
+name: steward-tools
+version: 0.1.0
+description: "Estate steward tools and guard (M1a): ten fixed, typed actions that check mode and rung in code, and a pre_tool_call guard that refuses everything outside the allowed set."
+author: sw-dev-a
+provides_tools:
+  - steward_job_status
+  - steward_service_health
+  - steward_hub_query
+  - steward_git_log
+  - steward_cron_list
+  - steward_card_unstick
+  - steward_job_rerun
+  - steward_card_archive_done
+  - steward_card_close_duplicate
+  - steward_card_fix
+provides_hooks:
+  - pre_tool_call

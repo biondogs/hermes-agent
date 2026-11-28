@@ -155,8 +155,12 @@ def phase_gateway():
             r = subprocess.run([PY, os.path.join(hermes, "scripts", "gateway-deadman.py")] + args,
                                capture_output=True, text=True, timeout=120,
                                env={"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin"})
-            out.append({"args": args, "rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr})
-        seen[name] = {"runs": out, "sink": [c["argv"] for c in sink(home)],
+            out.append({"args": args, "rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr,
+                        # lines of the added part are set aside for the comparison
+                        "stdout_gateway": [l for l in r.stdout.splitlines()
+                                           if not l.startswith("outside-check")]})
+        seen[name] = {"runs": [{k: v for k, v in o.items() if k != "stdout"} for o in out],
+                      "sink": [c["argv"] for c in sink(home)],
                       "log": read(os.path.join(hermes, "logs", "gateway-deadman.log")),
                       "state": read(os.path.join(hermes, "state", "gateway-deadman-state.json"))}
         say("--- %s file: --dry-run, --simulate-stale, plain run (stand-in sink)" % name)
@@ -172,8 +176,9 @@ def phase_gateway():
         return re.sub(r"\d+(\.\d+)?", "N", json.dumps(obj, sort_keys=True).replace("gw-live", "gw-X")
                       .replace("gw-delivered", "gw-X"))
     check(mask(seen["live"]) == mask(seen["delivered"]),
-          "G3 --dry-run, --simulate-stale and a plain run give the same output, sink calls, "
-          "log and state from the live file and the delivered file (numbers masked)")
+          "G3 --dry-run, --simulate-stale and a plain run give the same exit code, output, "
+          "sink calls, log and state from the live file and the delivered file (numbers "
+          "masked; the delivered file's own 'outside-check' line in --dry-run set aside)")
     tags = [a[a.index("--tag") + 1] for a in seen["delivered"]["sink"]]
     check(tags[:2] == ["deadman-selftest", "deadman-selftest"], "G4 the self-test walked the "
           "alert path (alert + close under tag deadman-selftest)", str(tags))

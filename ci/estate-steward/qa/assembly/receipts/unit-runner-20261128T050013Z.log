@@ -1,0 +1,175 @@
+......F./local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_launcher.py:48: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-n3mkafx5/steward-home/launcher/launcher.lock' mode='a+' encoding='UTF-8'>
+  return lc.tick(), lc
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+...........................F......................./home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 400: 'Bad Request'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+..../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 403: 'Forbidden'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 429: 'Too Many Requests'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 502: 'Bad Gateway'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+.......F.FF.FF../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:420: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-x2bzea0y/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertTrue(json.load(open(self.paths.mode))["paused"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+./local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:406: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-z64n6iu8/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  raw = json.load(open(self.paths.mode))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+............../local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:479: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-eivtelkk/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertTrue(json.load(open(self.paths.mode))["paused"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.listener: a message could not be handled (RuntimeError)
+/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py:492: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/arch/.hermes/profiles/sw-qa/cache/scratch/runner-test-51w6aof9/estate-home/steward/control/mode.json' mode='r' encoding='UTF-8'>
+  self.assertTrue(json.load(open(self.paths.mode))["paused"], "the pause was lost")
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+...../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 400: 'Bad Request'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+...F...F.......F.F.FF.FF../home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+.......
+======================================================================
+FAIL: test_hung_run_killed_at_limit_and_next_run_starts (test_launcher.LauncherTest.test_hung_run_killed_at_limit_and_next_run_starts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_launcher.py", line 136, in test_hung_run_killed_at_limit_and_next_run_starts
+    self.assertEqual(rc_code, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_run_that_did_not_end_ok_leaves_the_events_waiting (test_review_r1.LauncherGateTest.test_run_that_did_not_end_ok_leaves_the_events_waiting)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r1.py", line 171, in test_run_that_did_not_end_ok_leaves_the_events_waiting
+    self.assertEqual(code, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_a_daemon_that_ignores_term_is_killed (test_review_r1_item1.LimitStopsTheTurnTest.test_a_daemon_that_ignores_term_is_killed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r1_item1.py", line 172, in test_a_daemon_that_ignores_term_is_killed
+    self.assertEqual(self.tick(), 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_limit_stops_the_daemon_that_runs_the_turn_and_its_children (test_review_r1_item1.LimitStopsTheTurnTest.test_limit_stops_the_daemon_that_runs_the_turn_and_its_children)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r1_item1.py", line 157, in test_limit_stops_the_daemon_that_runs_the_turn_and_its_children
+    self.assertEqual(rc_code, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_lock_is_held_until_the_daemon_is_gone (test_review_r1_item1.LimitStopsTheTurnTest.test_lock_is_held_until_the_daemon_is_gone)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r1_item1.py", line 211, in test_lock_is_held_until_the_daemon_is_gone
+    self.assertEqual(self.tick(), 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_other_gateways_and_other_processes_are_never_touched (test_review_r1_item1.LimitStopsTheTurnTest.test_other_gateways_and_other_processes_are_never_touched)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r1_item1.py", line 225, in test_other_gateways_and_other_processes_are_never_touched
+    self.assertEqual(self.tick(), 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_the_next_run_starts_normally_with_a_fresh_daemon (test_review_r1_item1.LimitStopsTheTurnTest.test_the_next_run_starts_normally_with_a_fresh_daemon)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r1_item1.py", line 236, in test_the_next_run_starts_normally_with_a_fresh_daemon
+    self.assertEqual(self.tick(), 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_a_group_that_cannot_be_signalled_does_not_raise (test_review_r2.StopReportTest.test_a_group_that_cannot_be_signalled_does_not_raise)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r2.py", line 580, in test_a_group_that_cannot_be_signalled_does_not_raise
+    self.assertEqual(code, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_each_failed_run_leaves_a_record_the_collector_reads_and_a_fresh_heartbeat (test_review_r3.FailedRunsTest.test_each_failed_run_leaves_a_record_the_collector_reads_and_a_fresh_heartbeat)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 495, in test_each_failed_run_leaves_a_record_the_collector_reads_and_a_fresh_heartbeat
+    self.assertEqual(code, 0, logs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : ['run finished: failed (exit 1)', 'the run was stopped (failed); gateway processes of other accounts could not be inspected (pids 2323992, 2977898, 2978561, 2980010, 3055975, 3056872), so it is not known whether one of them belongs to the steward home']
+
+======================================================================
+FAIL: test_runs_with_control_not_writable_and_the_heartbeat_granted (test_review_r3.OnlyTheHeartbeatUnderControlTest.test_runs_with_control_not_writable_and_the_heartbeat_granted)
+The two-account layout seen from the launcher's side: it may not write
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 428, in test_runs_with_control_not_writable_and_the_heartbeat_granted
+    self.assertEqual(code, 0, logs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : ['run finished: failed (exit 1)', 'the run was stopped (failed); gateway processes of other accounts could not be inspected (pids 2323992, 2977898, 2978561, 2980010, 3055975, 3056872), so it is not known whether one of them belongs to the steward home']
+
+======================================================================
+FAIL: test_the_launcher_adds_nothing_but_the_heartbeat_to_control (test_review_r3.OnlyTheHeartbeatUnderControlTest.test_the_launcher_adds_nothing_but_the_heartbeat_to_control)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 397, in test_the_launcher_adds_nothing_but_the_heartbeat_to_control
+    self.assertEqual(self.tick()[0], 0)                    # failed
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_approval_prompt_exit_stops_the_daemon (test_review_r3.RunThatDoesNotEndOkTest.test_approval_prompt_exit_stops_the_daemon)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 225, in test_approval_prompt_exit_stops_the_daemon
+    self.assertEqual(code, 0, logs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : ['run finished: failed-approval-prompt (exit 3)', 'the run was stopped (failed-approval-prompt); gateway processes of other accounts could not be inspected (pids 2323992, 2977898, 2978561, 2980010, 3055975, 3056872), so it is not known whether one of them belongs to the steward home']
+
+======================================================================
+FAIL: test_client_killed_from_outside_stops_the_daemon (test_review_r3.RunThatDoesNotEndOkTest.test_client_killed_from_outside_stops_the_daemon)
+The reviewer's phase F: the client is killed while the turn works on.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 249, in test_client_killed_from_outside_stops_the_daemon
+    self.assertEqual(code, 0, logs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : ['run finished: failed (exit -9)', 'the run was stopped (failed); gateway processes of other accounts could not be inspected (pids 2323992, 2977898, 2978561, 2980010, 3055975, 3056872), so it is not known whether one of them belongs to the steward home']
+
+======================================================================
+FAIL: test_failed_run_stops_the_daemon_that_runs_the_turn (test_review_r3.RunThatDoesNotEndOkTest.test_failed_run_stops_the_daemon_that_runs_the_turn)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 212, in test_failed_run_stops_the_daemon_that_runs_the_turn
+    self.assertEqual(code, 0, logs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : ['run finished: failed (exit 1)', 'the run was stopped (failed); gateway processes of other accounts could not be inspected (pids 2323992, 2977898, 2978561, 2980010, 3055975, 3056872), so it is not known whether one of them belongs to the steward home']
+
+======================================================================
+FAIL: test_lock_is_held_until_the_daemon_of_a_failed_run_is_gone (test_review_r3.RunThatDoesNotEndOkTest.test_lock_is_held_until_the_daemon_of_a_failed_run_is_gone)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/local/projects/software-co/.worktrees/t_c2870d63/ci/estate-steward/runner/tests/test_review_r3.py", line 290, in test_lock_is_held_until_the_daemon_of_a_failed_run_is_gone
+    self.assertEqual(code, 0, logs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : ['run finished: failed (exit 1)', 'the run was stopped (failed); gateway processes of other accounts could not be inspected (pids 2323992, 2977898, 2978561, 2980010, 3055975, 3056872), so it is not known whether one of them belongs to the steward home']
+
+----------------------------------------------------------------------
+Ran 135 tests in 129.402s
+
+FAILED (failures=15)
+{"sent": true, "message_id": 1}

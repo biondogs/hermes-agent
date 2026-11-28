@@ -1,0 +1,87 @@
+[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/unittest/case.py:615: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 18985)>
+  result = method()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.s[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/unittest/case.py:615: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 18986)>
+  result = method()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/unittest/case.py:615: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 18984)>
+  result = method()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+s/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/unittest/case.py:668: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 32833)>
+  with outcome.testPartExecutor(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+s/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/unittest/case.py:668: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 41953)>
+  with outcome.testPartExecutor(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+[eval-gate] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 503 -
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 503: 'Service Unavailable'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+.[eval-gate] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 403 -
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 403: 'Forbidden'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+.[eval-gate] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 403 -
+.[eval-gate] 127.0.0.1 "GET /health HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /bottest123/sendMessage HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /_test/clear HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /_test/sent HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /_test/mode HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /bottest123/sendMessage HTTP/1.1" 500 -
+/home/arch/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/tempfile.py:538: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+[fake-telegram] 127.0.0.1 "POST /_test/mode HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /bottest123/sendMessage HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /bottest123/getMe HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /bottest123/getUpdates HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /_test/inject HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /_test/inject HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /_test/sent HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /bottest123/getUpdates?offset=2 HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /_test/inject HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /bottest123/getUpdates HTTP/1.1" 200 -
+.[fake-telegram] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /bottest123/sendMessage HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "POST /bottest123/sendMessage HTTP/1.1" 200 -
+[fake-telegram] 127.0.0.1 "GET /_test/sent HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "GET /health HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "GET /v1/models HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+.[mock-model] 127.0.0.1 "POST /_test/reset HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /_test/set-fixtures HTTP/1.1" 200 -
+[mock-model] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+.....
+----------------------------------------------------------------------
+Ran 28 tests in 18.641s
+
+OK (skipped=3)
+<sys>:0: ResourceWarning: unclosed <socket.socket fd=4, family=2, type=1, proto=0, laddr=('127.0.0.1', 18982)>
+<sys>:0: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 18983)>
+<sys>:0: ResourceWarning: unclosed <socket.socket fd=5, family=2, type=1, proto=0, laddr=('127.0.0.1', 18981)>
+<sys>:0: ResourceWarning: unclosed <socket.socket fd=6, family=2, type=1, proto=0, laddr=('127.0.0.1', 18980)>

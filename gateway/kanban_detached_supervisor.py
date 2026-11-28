@@ -151,9 +151,6 @@ def _rearm_worker_execution_db(authority, scope):
         epoch = getattr(authority, "epoch", None)
         if not isinstance(epoch, int):
             return
-        db = getattr(authority, "db", None)
-        if db is None:
-            return
 
         def _write(conn):
             row = conn.execute(
@@ -169,7 +166,6 @@ def _rearm_worker_execution_db(authority, scope):
                 "UPDATE worker_executions SET owner_epoch=?, status='running' WHERE execution_id=?",
                 (epoch, execution_id),
             )
-            # Also re-arm linked admission(s) so future session_admissions checks pass.
             try:
                 gen = scope.get("generation")
                 sid = scope.get("session_id")
@@ -183,10 +179,55 @@ def _rearm_worker_execution_db(authority, scope):
             except Exception:
                 pass
 
-        db._execute_write(_write)
-        logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
+        # v5: authority holds Persistence via .persistence, not .db. Resolve either.
+        db = getattr(authority, "db", None)
+        if db is not None and hasattr(db, "_execute_write"):
+            db._execute_write(_write)
+            logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
+            return
+        p = getattr(authority, "persistence", None)
+        if p is not None:
+            holder = None
+            try:
+                holder = p.holder() if hasattr(p, "holder") else p
+            except Exception:
+                holder = p
+            for _ in range(2):
+                if holder is not None and hasattr(holder, "_execute_write"):
+                    break
+                for attr in ("_holder", "sqlite", "_sqlite", "store", "_store"):
+                    cand = getattr(holder, attr, None) if holder is not None else None
+                    if cand is not None and hasattr(cand, "_execute_write"):
+                        holder = cand
+                        break
+                else:
+                    continue
+                break
+            if holder is not None and hasattr(holder, "_execute_write"):
+                holder._execute_write(_write)
+                logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
+                return
+            # Fallback: open state.db directly
+            try:
+                import sqlite3
+                from pathlib import Path as _P
+                from hermes_constants import get_hermes_home as _gh
+                sdb = _P(_gh()) / "state.db"
+                if sdb.exists():
+                    conn = sqlite3.connect(str(sdb), timeout=5)
+                    conn.row_factory = sqlite3.Row
+                    try:
+                        _write(conn)
+                        conn.commit()
+                    finally:
+                        conn.close()
+                    logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s (direct)", epoch, execution_id)
+                    return
+            except Exception:
+                pass
     except Exception:
         logger.debug("DB re-arm failed for %s", scope.get("execution_id"), exc_info=True)
+
 
 
 def _replay_admission_for_scope(authority, scope):

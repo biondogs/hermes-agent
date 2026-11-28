@@ -1831,3 +1831,46 @@ def test_v24_authority_epoch_rearm(tmp_path):
     scope_old = {'epoch': 1, 'execution_id': 'admission-worker:s24c', 'session_id': 's24c', 'generation': 1}
     _rearm_authority_epoch(authority, scope_old)
     assert authority.epoch == 2
+
+def test_v25_rearm_via_persistence_not_db(tmp_path):
+    """R34-F2: DB re-arm must reach store when authority has persistence not db."""
+    import sqlite3, types
+    from gateway.kanban_detached_supervisor import _rearm_worker_execution_db, _ensure_live_session_for_admission
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        CREATE TABLE worker_executions (execution_id TEXT PRIMARY KEY, owner_epoch INTEGER, status TEXT, session_id TEXT, generation INTEGER);
+        CREATE TABLE session_admissions (admission_id TEXT PRIMARY KEY, generation INTEGER, owner_epoch INTEGER, status TEXT, target_session_id TEXT, lineage_json TEXT);
+        INSERT INTO worker_executions VALUES ('admission-worker:v25', 1, 'unknown', 's25', 1);
+        INSERT INTO session_admissions VALUES ('v25-adm', 1, 1, 'unknown', 's25', '[]');
+    """)
+    conn.commit()
+    conn.close()
+    # Simulate authority with persistence (no db attr) — holder is a minimal _execute_write wrapper over file
+    class Holder:
+        def __init__(self, p): self.p = p
+        def _execute_write(self, fn):
+            c = sqlite3.connect(str(self.p))
+            c.row_factory = sqlite3.Row
+            try:
+                fn(c)
+                c.commit()
+            finally:
+                c.close()
+    class Persistence:
+        def holder(self): return Holder(db_path)
+    authority = types.SimpleNamespace(epoch=3, persistence=Persistence(), sessions={})
+    scope = {'execution_id': 'admission-worker:v25', 'session_id': 's25', 'generation': 1, 'epoch': 3, 'admission_id': 'v25-adm'}
+    _rearm_worker_execution_db(authority, scope)
+    c2 = sqlite3.connect(str(db_path))
+    c2.row_factory = sqlite3.Row
+    row = c2.execute("SELECT owner_epoch, status FROM worker_executions WHERE execution_id='admission-worker:v25'").fetchone()
+    assert row["owner_epoch"] == 3 and row["status"] == "running", f"re-arm must update worker_executions, got {dict(row)}"
+    arow = c2.execute("SELECT owner_epoch, status FROM session_admissions WHERE admission_id='v25-adm'").fetchone()
+    assert arow["owner_epoch"] == 3 and arow["status"] == "started", f"re-arm must update session_admissions, got {dict(arow)}"
+    c2.close()
+    # Also verify fenced-unknown normalization seeds settling as started
+    authority2 = types.SimpleNamespace(sessions={})
+    _ensure_live_session_for_admission(authority2, 's25', 'v25-adm', scope, row={'admission_id': 'v25-adm', 'target_session_id': 's25', 'status': 'unknown', 'generation': 1, 'principal_id': 'x', 'payload': {}})
+    assert authority2.sessions['s25'].settling['v25-adm']['status'] == 'started'
+

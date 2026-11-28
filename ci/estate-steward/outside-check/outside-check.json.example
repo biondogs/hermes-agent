@@ -1,0 +1,14 @@
+{
+  "_comment": "Settings of the outside check (the added part of gateway-deadman.py). Copy to outside-check.json beside the script at go-live and fill in the collector's path. Every key is optional; the values here are the defaults, except the two commands, which default to none.",
+  "estate_home": "",
+  "collector_silent_s": 300,
+  "run_slot_s": 1200,
+  "missed_runs": 2,
+  "watch_s": 290,
+  "poll_s": 20,
+  "direct_on_cmd": ["/usr/bin/python3", "<collector part dir>/collector.py", "direct-mode", "on", "--reason", "{reason}"],
+  "direct_off_cmd": ["/usr/bin/python3", "<collector part dir>/collector.py", "direct-mode", "off", "--reason", "{reason}"],
+  "direct_cmd_timeout_s": 30,
+  "direct_retry_s": 300,
+  "events_tail_bytes": 1048576
+}

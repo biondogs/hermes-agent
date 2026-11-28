@@ -15,6 +15,8 @@ import sys
 import time
 from typing import Optional
 
+# Worker-local restart window - intentionally wider than gateway_owner_restart
+# (adds absent owner-gap + runtime_exited start-race; shared module keeps upstream sets).
 # A worker that loses its owner (a dropped socket, a restart, `hermes update` draining it or a new
 # owner still starting) waits for it instead of exiting: the condition is the host's, not the card's,
 # and a failed exit here spends the card's failure budget and lets the owner end the turn. Asking
@@ -59,7 +61,6 @@ class _Claim:
 async def run(params, board_db):
     from agent.retry_utils import jittered_backoff
     from hermes_cli.gateway_client import connect_gateway, GatewayClientError, outside_restart_wait
-    from hermes_cli.gateway_owner_restart import restartable
     from websockets.exceptions import WebSocketException
     if os.environ.get('HERMES_TUI_GATEWAY_URL'):
         raise GatewayClientError('Kanban requires the assigned local profile owner')
@@ -88,7 +89,7 @@ async def run(params, board_db):
         # A restart also surfaces as a refused or reset dial, a failed handshake, or an answer
         # that never came.
         except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
-            if not restartable(exc):
+            if not _restartable(exc):
                 raise
             if claim.silent_for() >= OWNER_WAIT_S:
                 if claim.admission_id is None and _is_drain_refusal(exc):

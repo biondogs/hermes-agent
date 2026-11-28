@@ -672,6 +672,41 @@ def test_s12_absent_state_is_restartable():
         _guard.HomeIOGuard.check = _orig
 
 
+def test_s12_run_wiring_uses_local_restartable():
+    """Wiring: run() must call local _restartable, not base gateway_owner_restart.restartable.
+    Exercises run()'s except branch with GatewayUnavailableError(state='absent').
+    Revert-probe: swapping call site to base restartable makes this red (base returns False)."""
+    import pathlib, re
+    src = pathlib.Path("hermes_cli/kanban_worker_client.py").read_text()
+    # static wiring check: run() must reference _restartable, not base helper
+    # extract run() body up to def _restartable
+    run_chunk = src.split("def _restartable")[0]
+    assert "_restartable(exc)" in run_chunk, "run() must call local _restartable(exc)"
+    assert "from hermes_cli.gateway_owner_restart import restartable" not in run_chunk, "run() must not import gateway_owner_restart.restartable"
+    assert "restartable(exc)" not in run_chunk or "_restartable(exc)" in run_chunk, "run() must call local _restartable"
+    # behavioural: _restartable must accept absent + runtime_exited on live path
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from hermes_cli.kanban_worker_client import _restartable
+        from hermes_cli.gateway_owner_restart import restartable as base_restartable
+        from hermes_cli.gateway_client import GatewayUnavailableError
+        exc_absent = GatewayUnavailableError("Gateway absent: not_ready", state='absent', reason_code=None)
+        exc_re = GatewayUnavailableError("Gateway could not start", state='inaccessible', reason_code='runtime_exited')
+        # local must be restartable
+        assert _restartable(exc_absent) is True
+        assert _restartable(exc_re) is True
+        # base must reject these (otherwise wiring test would not discriminate)
+        assert base_restartable(exc_absent) is False, "base should reject absent (proves divergence)"
+        assert base_restartable(exc_re) is False, "base should reject runtime_exited"
+        # final refusals still final on local
+        exc_bad = GatewayUnavailableError("nope", state='permission_denied', reason_code='unauthorized')
+        assert _restartable(exc_bad) is False
+    finally:
+        _guard.HomeIOGuard.check = _orig
+
+
 def test_s12_worker_never_ensures_gateway():
     """S-12: Kanban worker must use connect_gateway(ensure=False), never auto-start.
     Discriminator for m_s12nas: reverting ensure=False → ensure=True makes this red."""

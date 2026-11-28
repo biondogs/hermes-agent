@@ -1585,3 +1585,144 @@ def test_v22_worker_persistence_not_provider_failure_live_shape(tmp_path):
             os.environ.pop('HERMES_KANBAN_TURN_RECOVERY', None)
     finally:
         _guard.HomeIOGuard.check = _orig
+
+
+# ─── v23 discriminators: S-19a drain observability + S-19b mid-turn abort propagation ───
+def test_v23_pending_drain_reconciles_and_logs_on_failure(tmp_path, caplog):
+    """v23 S-19a: reconnect must drain pending under adopted epoch and log failures. Removing drain REDs."""
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+        from agent.managed_worker import WorkerControls
+        import io, types, threading, logging
+        caplog.set_level(logging.WARNING)
+        scope = {'session_id': 's23a', 'execution_id': 'admission-worker:s23a', 'epoch': 1, 'generation': 1, 'pid': 99991, 'birth': 'b', 'profile_id': '/tmp/home'}
+        def make_rpc(*, fail=False):
+            def rpc(method, **params):
+                if params.get('epoch') == 1:
+                    raise WorkerPersistenceError('stale_epoch')
+                if fail and method == 'worker.persist':
+                    raise WorkerPersistenceError('stale_epoch')
+                rpc.calls.append(params)
+                return {'ok': True, 'count': 1, 'annotations': []}
+            rpc.calls = []
+            return rpc
+        rpc = make_rpc()
+        store = RuntimeSessionStore(rpc, scope, tmp_path / "outbox23a", adopted={'execution_id': 'admission-worker:s23a', 'session_id': 's23a', 'generation': 1, 'owner_epoch': 1, 'status': 'running'})
+        try:
+            store.queue_token_counts('s23a', input_tokens=10)
+        except WorkerPersistenceError:
+            pass
+        assert len(store.journal['pending']) == 1
+        fake_agent = types.SimpleNamespace(_session_db=store)
+        channel = types.SimpleNamespace(send=lambda *a, **kw: None, stream=io.BytesIO())
+        controls = WorkerControls.__new__(WorkerControls)
+        controls.channel = channel
+        controls.route = 'r'
+        controls.scope = dict(scope)
+        controls.agent = fake_agent
+        controls.detached = True
+        controls.attached = threading.Event()
+        frame = {'type': 'reconnect', 'execution_id': 'admission-worker:s23a', 'generation': 1, 'owner_epoch': 2}
+        controls._reconnect(frame)
+        assert len(store.journal['pending']) == 0, f"pending must be drained, got {store.journal['pending']}"
+        assert store.scope['epoch'] == 2
+        # Now test failure path logs
+        scope2 = {'session_id': 's23b', 'execution_id': 'admission-worker:s23b', 'epoch': 1, 'generation': 1, 'pid': 99992, 'birth': 'b', 'profile_id': '/tmp/home'}
+        rpc2 = make_rpc(fail=True)
+        rpc2_fail = lambda method, **params: (_ for _ in ()).throw(WorkerPersistenceError('stale_epoch')) if params.get('epoch')==2 else (_ for _ in ()).throw(WorkerPersistenceError('stale_epoch'))
+        # Use failing rpc that raises on epoch 2 as well to trigger log
+        def rpc_fail(method, **params):
+            raise WorkerPersistenceError('stale_epoch')
+        store2 = RuntimeSessionStore(rpc, scope2, tmp_path / "outbox23b", adopted={'execution_id': 'admission-worker:s23b', 'session_id': 's23b', 'generation': 1, 'owner_epoch': 1, 'status': 'running'})
+        try:
+            store2.queue_token_counts('s23b', input_tokens=10)
+        except WorkerPersistenceError:
+            pass
+        # inject failing store
+        fake_agent2 = types.SimpleNamespace(_session_db=store2)
+        # Monkey patch store2.retry_pending to raise
+        orig_retry = store2.retry_pending
+        def failing_retry():
+            raise WorkerPersistenceError('stale_epoch')
+        store2.retry_pending = failing_retry
+        controls2 = WorkerControls.__new__(WorkerControls)
+        controls2.channel = channel
+        controls2.route = 'r'
+        controls2.scope = dict(scope2)
+        controls2.agent = fake_agent2
+        controls2.detached = True
+        controls2.attached = threading.Event()
+        frame2 = {'type': 'reconnect', 'execution_id': 'admission-worker:s23b', 'generation': 1, 'owner_epoch': 2}
+        caplog.clear()
+        controls2._reconnect(frame2)
+        # Must have logged drain failure
+        assert any('reconnect drain failed' in rec.message for rec in caplog.records), f"drain failure must be logged, got {[(r.levelname, r.message) for r in caplog.records]}"
+    finally:
+        _guard.HomeIOGuard.check = _orig
+        import contextlib
+        with contextlib.suppress(Exception):
+            store._outbox_owner.close()
+            store.close()
+        with contextlib.suppress(Exception):
+            store2._outbox_owner.close()
+            store2.close()
+
+def test_v23_pending_tool_result_persistence_blocks_recovery(tmp_path):
+    """v23 S-19b: mid-turn wedge aborts as pending_tool_result but WorkerPersistenceError cause must block in-place retry. Removing propagation REDs."""
+    import tests.home_io_guard as _guard
+    _orig = _guard.HomeIOGuard.check
+    _guard.HomeIOGuard.check = lambda *a, **kw: None
+    try:
+        from agent.turn_finalizer import finalize_turn
+        from agent.kanban_turn_recovery import should_recover_turn
+        import os
+        os.environ['HERMES_KANBAN_TASK'] = 't_test_v23b'
+        os.environ['HERMES_KANBAN_TURN_RECOVERY'] = '3'
+        try:
+            class FakeAgent:
+                def __init__(self):
+                    self._last_persistence_error_cause = 'worker_persistence'
+                    self._current_streamed_assistant_text = ''
+                    self._tool_guardrail_halt_decision = None
+                    self._drain_pending_steer = lambda: None
+                    self._drain_leftover_steer = None
+                    self._response_was_previewed = False
+                    self._reused_response_text = None
+                    self._interrupt_message = None
+                    self.session_id = 'sess-v23b'
+                    self.model = 'test'
+                    self.context_compressor = type('cc', (), {'last_prompt_tokens': 0, 'last_real_prompt_tokens': 0})()
+                    self.request_overrides = {}
+                    for k in ['session_cost','session_tokens']:
+                        setattr(self, f'session_{k}', 0)
+                def _turn_completion_explainer_enabled(self): return False
+                def _format_turn_completion_explanation(self, *a, **kw): return None
+                def _save_trajectory(self, *a, **kw): pass
+                def _cleanup_task_resources(self, *a, **kw): pass
+                def clear_interrupt(self): pass
+                def _persist_session(self, *a, **kw): pass
+            agent = FakeAgent()
+            messages = [{'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'x'}}]}, {'role': 'tool', 'tool_call_id': '1', 'content': 'result'}]
+            conversation_history = []
+            result = finalize_turn(agent, messages, conversation_history, user_message='hi', interrupted=False, effective_task_id=None, turn_id='t1', api_call_count=1)
+            assert result['turn_exit_reason'].startswith('pending_tool_result'), f"must be pending_tool_result variant, got {result.get('turn_exit_reason')}"
+            assert 'WorkerPersistenceError' in result.get('error','') or 'worker_persistence' in result.get('failure_reason',''), f"error must carry persistence, got {result}"
+            assert result.get('failure_retryable') is False or 'session_persistence_failed' in result.get('failure_reason',''), f"must be non-retryable persistence, got {result}"
+            # This must NOT be recoverable as provider failure
+            assert should_recover_turn(result, attempt=0, task_id='t_test_v23b') is False, f"persistence abort must not recover, got should_recover True for {result}"
+            # Without propagation (clear cause), same shape should be recoverable (loop_error)
+            agent2 = FakeAgent()
+            agent2._last_persistence_error_cause = None
+            result2 = finalize_turn(agent2, [{'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'x'}}]}, {'role': 'tool', 'tool_call_id': '1', 'content': 'x'}], [], user_message='hi', interrupted=False, effective_task_id=None, turn_id='t1', api_call_count=1)
+            assert result2['turn_exit_reason'] == 'pending_tool_result'
+            assert result2.get('failure_reason') == 'loop_error'
+            # This loop_error without persistence should be recoverable (retryable)
+            assert result2.get('failed') is True and result2.get('failure_retryable') is True
+        finally:
+            os.environ.pop('HERMES_KANBAN_TASK', None)
+            os.environ.pop('HERMES_KANBAN_TURN_RECOVERY', None)
+    finally:
+        _guard.HomeIOGuard.check = _orig

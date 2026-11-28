@@ -701,6 +701,14 @@ def finalize_turn(
                 "No reply: the turn stopped while a tool result was still pending. "
                 "Send `continue` to let the model summarize."
             )
+        # S-19b: exception-layer propagation for mid-turn wedge that aborts as pending_tool_result.
+        _persistence_cause = getattr(agent, "_last_persistence_error_cause", None)
+        if _persistence_cause:
+            _turn_exit_reason = f"pending_tool_result:WorkerPersistenceError:{_persistence_cause}"
+            try:
+                agent._pending_persistence_error_text = f"WorkerPersistenceError: {_persistence_cause}"
+            except Exception:
+                pass
 
     # Loop exits that are failures in their own right (outer-loop error cap, shutdown, context
     # that could not be shrunk) carry the verdict the UI descriptor needs; a bare
@@ -869,6 +877,17 @@ def finalize_turn(
         )
         _cause = getattr(agent, "_last_persistence_error_cause", None)
         result["failure_reason"] = "session_persistence_failed:" + (_cause or "unknown")
+    elif str(_turn_exit_reason).startswith("pending_tool_result:WorkerPersistenceError"):
+        # S-19b: mid-turn wedge aborted as pending_tool_result but caused by persistence.
+        # Stamp as non-retryable persistence failure so should_recover_turn blocks it.
+        _cause = getattr(agent, "_last_persistence_error_cause", None) or "unknown"
+        result["error"] = getattr(agent, "_pending_persistence_error_text", f"WorkerPersistenceError: {_cause}")
+        result["failure_reason"] = f"session_persistence_failed:{_cause}"
+        result["failure_retryable"] = False
+        try:
+            delattr(agent, "_pending_persistence_error_text")
+        except Exception:
+            pass
     elif _exit_failure is not None:
         if failed:
             result["error"] = final_response or str(_turn_exit_reason)

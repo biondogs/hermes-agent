@@ -1,0 +1,110 @@
+=== OUTSIDE-CHECK-TWIN-RECEIPT v1 card=t_3c9ccad8 phase=live stamp=20261128T032320Z ===
+image: hermes-estate-twin:latest id=sha256:97f7e4b66147cff9143925ac1d2717f7e1bbb2469b2811257892e31548106e8b
+part: 8bd6b9095939d4e7ded95114d358f5a29751afb1 0 uncommitted file(s) in the part
+delivered script sha256: 8e292d2a2ac988311e029dce3212431688410120ce5a5255a0a1d0e85c702f94
+collector: 3f881adef7f805810df4ec1c903e1d407d777917  runner: fa19cf3c8dbe970b76095dc2be026949ce4467c9
+hostname=hermes-estate-twin interpreter=Python 3.13.5 uid=1000
+hermes-agent head=51e779ed71b6
+host-home-absent: yes
+[2026-11-28T03:24:10Z] hostname=hermes-estate-twin uid=1000 python=3.13.5 host-home-absent=yes
+[2026-11-28T03:24:10Z] settings on the twin: {"collector_silent_s": 300, "run_slot_s": 120, "missed_runs": 2, "watch_s": 290, "poll_s": 20, "direct_on_cmd": ["/usr/bin/python3", "/opt/twin-outside-check/collector/collector.py", "direct-mode", "on", "--reason", "{reason}"], "direct_off_cmd": ["/usr/bin/python3", "/opt/twin-outside-check/collector/collector.py", "direct-mode", "off", "--reason", "{reason}"]}
+[2026-11-28T03:24:10Z] alert sink in this home: /tmp/oc-twin/home/.hermes/scripts/alert-sink.sh sha256 6ffce13b1c9151a4a5d1a115d2c653db7d162b4d130caace591662063df6a2c1 (stand-in: sha256 6ffce13b1c9151a4a5d1a115d2c653db7d162b4d130caace591662063df6a2c1)
+[2026-11-28T03:24:10Z] delivered script sha256 8e292d2a2ac988311e029dce3212431688410120ce5a5255a0a1d0e85c702f94
+[2026-11-28T03:24:10Z] collector started: pid 97938 (collector.py --loop, one run a minute)
+[2026-11-28T03:24:10Z] crontab stand-in started: the script runs every 300 s from 2026-11-28T03:24:10Z
+[2026-11-28T03:25:12Z] heartbeat-collector=1795836312 heartbeat-steward=1795836252 launcher runs=1
+[2026-11-28T03:25:12Z] PASS  W1 both heartbeats are being written and nothing has alerted: sink calls=0
+[2026-11-28T03:26:32Z] collector killed: SIGKILL to process group 97938
+[2026-11-28T03:26:32Z] A: collector killed 21 s after its last heartbeat (2026-11-28T03:26:12Z)
+[2026-11-28T03:31:12Z] PASS  A1 killing the collector raises the alert
+    sink call at 2026-11-28T03:31:12Z: tag=steward-collector-silent channel=both close=False
+      title: ESTATE COLLECTOR SILENT (outside check)
+      body: The estate collector has gone quiet: heartbeat 5 min ago (2026-11-28T03:26:12Z); the limit is 5 min.
+            File: /tmp/oc-twin/estate/steward/control/heartbeat-collector
+            While it is silent no new events are written (idle cards, new blocks, failed jobs, alerts, drift), so the steward sees nothing new.
+            Sent by the outside check (system crontab, alert-sink.sh on both channels), not through the steward's sender. Alert only: nothing was restarted and no recovery agent was started.
+[2026-11-28T03:31:12Z] A: kill -> alert 279.6 s; last heartbeat -> alert 300.1 s
+[2026-11-28T03:31:12Z] PASS  A2 the alert is raised within 5 minutes of the kill: 279.6 s
+[2026-11-28T03:31:12Z] PASS  A3 it is raised when the silence reaches 5 minutes: 300.1 s of silence
+[2026-11-28T03:31:12Z] PASS  A4 through the sink on both channels: both
+[2026-11-28T03:34:41Z] A: a later run of the script started at 2026-11-28T03:34:10Z
+[2026-11-28T03:34:41Z] PASS  A5 one alert for the incident: the next run does not repeat it: alerts=1 clears=0
+[2026-11-28T03:34:41Z] PASS  A6 alert only: nothing restarted the collector (heartbeat unchanged since the kill)
+[2026-11-28T03:34:41Z] collector started: pid 100037 (collector.py --loop, one run a minute)
+[2026-11-28T03:35:51Z] PASS  A7 recovery clears it
+    sink call at 2026-11-28T03:35:50Z: tag=steward-collector-silent channel=both close=True
+      title: ESTATE COLLECTOR BACK (outside check)
+      body: outside check: the estate collector is writing its heartbeat again (heartbeat 9 s ago (2026-11-28T03:35:41Z)). It was silent from 2026-11-28T03:26:12Z.
+[2026-11-28T03:35:51Z] PASS  A8 one line when it clears, through the sink on both channels: 70 s after the collector came back
+[2026-11-28T03:35:51Z] B: steward timer stopped; heartbeat-steward=1795836321 (2026-11-28T03:25:21Z); launcher runs so far=2
+[2026-11-28T03:35:51Z] B: events waiting since 2026-11-28T03:35:51Z (first event written after the last run)
+[2026-11-28T03:39:51Z] PASS  B1 stopping the steward timer raises the alert
+    sink call at 2026-11-28T03:39:51Z: tag=steward-missed-runs channel=both close=False
+      title: ESTATE STEWARD MISSED 2 RUNS (outside check)
+      body: The steward has missed 2 runs it should have made: events have been waiting since 2026-11-28T03:35:51Z (4 min, 2 run slots of 2 min).
+            Steward heartbeat: last run ended 14 min ago (2026-11-28T03:25:21Z)
+            File: /tmp/oc-twin/estate/steward/control/heartbeat-steward
+            The collector was told to switch to direct mode (its events go straight to the phone).
+            Sent by the outside check (system crontab, alert-sink.sh on both channels), not through the steward's sender. Alert only: nothing was restarted and no recovery agent was started.
+[2026-11-28T03:39:51Z] B: first waiting event -> alert 240.1 s (run slot 120 s)
+[2026-11-28T03:39:51Z] PASS  B2 it is raised after 2 missed runs, not before: 240.1 s after the first waiting event; one slot is 120 s
+[2026-11-28T03:39:51Z] PASS  B3 the alert names 2 missed runs and goes through both channels: ESTATE STEWARD MISSED 2 RUNS (outside check)
+[2026-11-28T03:39:51Z] B: control/direct-mode.json = {"at": "2026-11-28T03:39:51Z", "by": "collector-cli", "on": true, "reason": "steward missed 2 runs: events have been waiting since 2026-11-28T03:35:51Z (4 min, 2 run slots of 2 min)"}
+[2026-11-28T03:39:51Z] PASS  B4 the collector is told to switch to direct mode (flag written by the collector's own command line)
+[2026-11-28T03:44:41Z] PASS  B5 one alert for the incident: the next run does not repeat it
+[2026-11-28T03:44:41Z] PASS  B6 alert only: nothing started a steward run (run records and heartbeat unchanged)
+[2026-11-28T03:44:51Z] PASS  B7 recovery clears it
+    sink call at 2026-11-28T03:44:50Z: tag=steward-missed-runs channel=both close=True
+      title: ESTATE STEWARD BACK (outside check)
+      body: outside check: the steward is running again (last run ended 7 s ago (2026-11-28T03:44:43Z)). It had missed runs since 2026-11-28T03:25:21Z. Direct mode is switched off again.
+[2026-11-28T03:44:51Z] B: control/direct-mode.json = {"at": "2026-11-28T03:44:50Z", "by": "collector-cli", "on": false, "reason": "steward is running again"}
+[2026-11-28T03:44:51Z] PASS  B8 one line when it clears, and direct mode is switched off again: 8 s after the timer came back
+[2026-11-28T03:44:51Z] PASS  Z1 the sink was called 4 times in all: one alert and one clear for each: tags=['steward-collector-silent', 'steward-missed-runs'] calls=4
+[2026-11-28T03:44:51Z] --- the script's own log (/tmp/oc-twin/home/.hermes/logs/gateway-deadman.log)
+[2026-11-28 03:24:10] alive: heartbeat age 0s (pid 97932, alive)
+[2026-11-28 03:24:10] outside-check: collector ok: heartbeat file cannot be read (No such file or directory), for 0 s; steward ok: heartbeat file cannot be read (No such file or directory), for 0 s, 0 missed runs
+[2026-11-28 03:29:10] alive: heartbeat age 0s (pid 97932, alive)
+[2026-11-28 03:29:10] outside-check: collector ok: heartbeat 2 min ago (2026-11-28T03:26:12Z); steward ok: last run ended 3 min ago (2026-11-28T03:25:21Z), 0 missed runs
+[2026-11-28 03:31:12] outside-check ALERT sent: collector silent: heartbeat 5 min ago (2026-11-28T03:26:12Z)
+[2026-11-28 03:34:10] alive: heartbeat age 0s (pid 97932, alive)
+[2026-11-28 03:34:10] outside-check: collector SILENT: heartbeat 7 min ago (2026-11-28T03:26:12Z); steward ok: last run ended 8 min ago (2026-11-28T03:25:21Z), 0 missed runs
+[2026-11-28 03:35:50] outside-check CLEARED: collector: heartbeat 9 s ago (2026-11-28T03:35:41Z)
+[2026-11-28 03:39:10] alive: heartbeat age 0s (pid 97932, alive)
+[2026-11-28 03:39:10] outside-check: collector ok: heartbeat 28 s ago (2026-11-28T03:38:42Z); steward ok: last run ended 13 min ago (2026-11-28T03:25:21Z), 1 missed run (events have been waiting since 2026-11-28T03:35:51Z (3 min, 1 run slot of 2 min))
+[2026-11-28 03:39:51] outside-check ALERT sent: steward missed 2 runs: events have been waiting since 2026-11-28T03:35:51Z (4 min, 2 run slots of 2 min); direct mode on
+[2026-11-28 03:44:10] alive: heartbeat age 0s (pid 97932, alive)
+[2026-11-28 03:44:10] outside-check: collector ok: heartbeat 26 s ago (2026-11-28T03:43:44Z); steward DOWN: last run ended 18 min ago (2026-11-28T03:25:21Z), 4 missed runs (events have been waiting since 2026-11-28T03:35:51Z (8 min, 4 run slots of 2 min))
+[2026-11-28 03:44:50] outside-check CLEARED: steward: last run ended 7 s ago (2026-11-28T03:44:43Z) Direct mode is switched off again.
+
+[2026-11-28T03:44:51Z] --- its state file
+{
+ "collector": {
+  "last_good": 1795837485.0,
+  "last_value": 1795837485.0
+ },
+ "control_seen": "/tmp/oc-twin/estate/steward/control",
+ "steward": {
+  "direct_on": false,
+  "direct_tried_at": 1795837490.8748527,
+  "last_good": 1795837483.0,
+  "last_value": 1795837483.0
+ }
+}
+[2026-11-28T03:44:51Z] --- launcher ticks
+[2026-11-28T03:24:12Z] tick rc=0 run finished: ok (exit 0) 
+[2026-11-28T03:25:21Z] tick rc=0 run finished: ok (exit 0) 
+[2026-11-28T03:26:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:27:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:28:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:29:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:30:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:31:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:32:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:33:21Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:34:22Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:35:22Z] tick rc=0 idle: no events waiting and the hour already swept 
+[2026-11-28T03:44:43Z] tick rc=0 run finished: ok (exit 0) 
+
+[2026-11-28T03:44:51Z] collector killed: SIGKILL to process group 100037
+[2026-11-28T03:44:51Z] RESULT phase live: PASS
+phase live rc=0

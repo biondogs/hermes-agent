@@ -262,6 +262,11 @@ class RunThatDoesNotEndOkTest(Case):
 
         def watch():
             while not done.is_set():
+                if not self.daemons():
+                    # no daemon yet: the launcher may be taking the lock right now,
+                    # and a probe at that instant would make it walk away
+                    time.sleep(0.02)
+                    continue
                 with open(lock_path, "a+") as fh:
                     try:
                         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)

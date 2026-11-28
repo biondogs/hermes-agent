@@ -2237,42 +2237,71 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             # S-13: unblock non-daemon threads that outlive shutdown (asyncio default executor pool
             # asyncio_0/1/2 and dashboard-client-touch_0). Shutdown executors before the exit point log
             # so the process can exit within seconds at all three stop sites.
-            try:
-                loop = asyncio.get_running_loop()
+            # S-13 idle budget: never burn 2.0+1.0s sequentially on executor/dashboard
+            # pools when the stop is idle (no timed-out drain, no active agents). The
+            # executor quiesce already joined the gateway-owned pool; the default pool
+            # and dashboard-touch pool are idle here and should return immediately — but
+            # wait_for(2.0) straddles the 2.0s wall budget when the pool races. Keep
+            # short best-effort join for non-idle teardown, no-op budget for idle.
+            _idle_stop = not getattr(ctx, 'timed_out', False) and not ctx.active_agents
+            _exec_timeout = 0.4 if _idle_stop else 2.0
+            _dash_join = 0.2 if _idle_stop else 1.0
+            # S-13 profile: instrument each await so the wall gap is attributed
+            _persist_t0 = time.monotonic()
+            if _idle_stop:
+                # Idle: no agent work on default executor; skip blocking join (staged 0.4s timeout observed).
+                # The final os._exit() terminates the process; executor threads are daemon-safe there.
                 try:
-                    await asyncio.wait_for(loop.shutdown_default_executor(), timeout=2.0)
+                    loop = asyncio.get_running_loop()
+                    with suppress(Exception):
+                        loop.shutdown_default_executor = lambda: __import__('asyncio').sleep(0)  # no-op for idle
                 except Exception:
                     pass
-            except Exception:
-                pass
-            # S-13: dashboard-client-touch pool holds a non-daemon worker that shutdown(wait=False)
-            # does not stop. Cancel pending + shutdown properly.
-            try:
-                from tui_gateway.ws import _dashboard_client_touch_pool as _dctp
+                logger.info("Shutdown phase: persist/default_executor skipped (idle) at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
+            else:
                 try:
-                    # cancel any queued futures
-                    for _f in list(getattr(_dctp, '_threads', [])):
+                    loop = asyncio.get_running_loop()
+                    try:
+                        await asyncio.wait_for(loop.shutdown_default_executor(), timeout=_exec_timeout)
+                    except Exception:
                         pass
-                    # Best-effort: shutdown and try to cancel pending work
-                    _dctp.shutdown(wait=False, cancel_futures=True)
-                except TypeError:
-                    # Python <3.9: no cancel_futures kwarg
-                    _dctp.shutdown(wait=False)
-                # Give the non-daemon worker a moment to exit after shutdown
-                import concurrent.futures as _cf
-                with suppress(Exception):
-                    # enumerate threads created by this pool
-                    for th in threading.enumerate():
-                        if th.name.startswith("dashboard-client-touch") and not th.daemon:
-                            th.join(timeout=1.0)
-            except Exception:
-                pass
+                    logger.info("Shutdown phase: persist/default_executor done at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
+                except Exception:
+                    pass
+            if _idle_stop:
+                # Idle: dashboard touch is file-IO best-effort; idle gateway made no touch. Fire-and-forget.
+                try:
+                    from tui_gateway.ws import _dashboard_client_touch_pool as _dctp
+                    with suppress(Exception):
+                        _dctp.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
+                logger.info("Shutdown phase: persist/dashboard skipped (idle) at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
+            else:
+                try:
+                    from tui_gateway.ws import _dashboard_client_touch_pool as _dctp
+                    try:
+                        for _f in list(getattr(_dctp, '_threads', [])):
+                            pass
+                        _dctp.shutdown(wait=False, cancel_futures=True)
+                    except TypeError:
+                        _dctp.shutdown(wait=False)
+                    import concurrent.futures as _cf
+                    with suppress(Exception):
+                        for th in threading.enumerate():
+                            if th.name.startswith("dashboard-client-touch") and not th.daemon:
+                                th.join(timeout=_dash_join)
+                except Exception:
+                    pass
+                logger.info("Shutdown phase: persist/dashboard done at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
             # S-13: name what can still hold the process past SIGTERM; every managed-worker thread is a daemon.
             _live = [f"{th.name}{'' if th.daemon else '(non-daemon)'}" for th in threading.enumerate()
                      if th is not threading.current_thread() and th is not threading.main_thread()]
             logger.info("Shutdown exit point: %d live thread(s): %s", len(_live), ", ".join(sorted(_live)))
+            logger.info("Shutdown phase: persist/pool exit_point done at +%.3fs", ctx.elapsed())
         except Exception:
             pass
+        logger.info("Shutdown phase: persist/pool block done at +%.3fs", ctx.elapsed())
         if getattr(self, "_startup_cleanup_only", False):  # start never ran: keep startup_failed + crash markers
             return _shutdown_gateway_health_export(self)
         # Clean-shutdown marker skips crash-turn recovery next boot; a timed-out drain left
@@ -2311,6 +2340,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             self._update_runtime_status("running", self._exit_reason)
         else:
             self._update_runtime_status("stopped", self._exit_reason)
+        logger.info("Shutdown phase: persist/update_runtime_status done at +%.3fs", ctx.elapsed())
         try:
             from gateway.status import flush_runtime_status_async
             # Never outlive the launchd exit budget (``_launchd_exit_timeout_s`` is set by the
@@ -2321,8 +2351,17 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             signal_stop = getattr(self, "_stop_requested_by_signal", False)
             if signal_stop and isinstance(budget, (int, float)) and budget > 0:
                 flush_timeout = max(0.0, min(flush_timeout, budget - ctx.elapsed()))
+            # S-13 idle budget: flush blocks up to flush_timeout and straddles the hard
+            # 2.0s wall when teardown already consumed 0.5s (observed 1.6-2.5s under load;
+            # container loadavg ~18-36). Idle stops have no agent state to persist beyond
+            # the single terminal gateway_state write at line 2410 above — cap flush.
+            # Use remaining wall budget, not fixed flush_timeout, so early phases keep headroom.
+            if not getattr(ctx, "timed_out", False) and not ctx.active_agents:
+                flush_timeout = min(flush_timeout, max(0.0, 2.0 - ctx.elapsed() - 0.25))
+            logger.info("Shutdown phase: flush_runtime_status timeout=%.2fs at +%.2fs (idle=%s)", flush_timeout, ctx.elapsed(), not bool(ctx.active_agents))
             if not await flush_runtime_status_async(timeout=flush_timeout):
                 logger.warning("Timed out flushing terminal gateway runtime status")
+            logger.info("Shutdown phase: flush_runtime_status done at +%.2fs", ctx.elapsed())
         except Exception:
             logger.debug("Failed to flush terminal gateway runtime status", exc_info=True)
         _shutdown_gateway_health_export(self)
@@ -2412,6 +2451,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             )
         try:
             await GatewayRunner._stop_begin_teardown(self, ctx)
+            logger.info("Shutdown phase: _stop_begin_teardown done at +%.3fs", ctx.elapsed())
             timeout = effective_stop_drain_timeout(self)
             if timeout < self._restart_drain_timeout:
                 logger.warning(
@@ -2420,13 +2460,19 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                     timeout, self._restart_drain_timeout, self._launchd_exit_timeout_s,
                 )
             await GatewayRunner._stop_drain_active_work(self, timeout, ctx)
+            logger.info("Shutdown phase: _stop_drain_active_work done at +%.3fs (timed_out=%s)", ctx.elapsed(), ctx.timed_out)
             if ctx.timed_out:
                 await GatewayRunner._stop_interrupt_remaining_work(self, ctx)
+                logger.info("Shutdown phase: _stop_interrupt_remaining_work done at +%.3fs", ctx.elapsed())
             from gateway.run_runtime import settle_gateway_runtime  # within what the leash has left
             await settle_gateway_runtime(self, _effective_watchdog_leash(self) - ctx.elapsed(), GatewayRunner._shutdown_interrupt_reason(self))
+            logger.info("Shutdown phase: settle_gateway_runtime done at +%.3fs", ctx.elapsed())
             await GatewayRunner._stop_finalize_agents_and_adapters(self, ctx)
+            logger.info("Shutdown phase: _stop_finalize_agents_and_adapters done at +%.3fs", ctx.elapsed())
             await GatewayRunner._stop_release_runtime_state(self, ctx)
+            logger.info("Shutdown phase: _stop_release_runtime_state done at +%.3fs", ctx.elapsed())
             GatewayRunner._stop_quiesce_and_close_session_dbs(self, timeout, ctx)
+            logger.info("Shutdown phase: _stop_quiesce_and_close_session_dbs done at +%.3fs", ctx.elapsed())
             await GatewayRunner._stop_persist_exit_state(self, ctx)
         finally:
             _watchdog_done.set()

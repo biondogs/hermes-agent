@@ -204,10 +204,17 @@ def _replay_admission_for_scope(authority, scope):
         if not admission_id or not session_id:
             return
         # Try to fetch real row; if missing, synthesize minimal started row
-        from hermes_state_runtime import get_session_admission as _gsa
+        try:
+            from persistence.sqlite.authority._admission_store import get_session_admission as _gsa
+        except ImportError:
+            from hermes_state_runtime import get_session_admission as _gsa
         row = None
         try:
-            row = _gsa(authority.db, admission_id=admission_id)
+            # New API: holder-based; old API: db-based. Try both.
+            try:
+                row = _gsa(authority.persistence.holder() if hasattr(authority, 'persistence') and authority.persistence else authority.db, admission_id=admission_id)
+            except TypeError:
+                row = _gsa(authority.db, admission_id=admission_id)
         except Exception:
             pass
         if row is None:

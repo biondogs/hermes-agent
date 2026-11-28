@@ -919,7 +919,7 @@ def test_s12_boot_custody_no_settle_and_receipt_resolves():
         conn.execute("INSERT OR REPLACE INTO task_runs VALUES (?,?,?)", ("run1", live_pid, birth))
         conn.commit(); conn.close()
         # also create session DB with admission row
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal as RuntimeStoreError
         # use authority DB — create temp sqlite with session_admissions table
         auth_db_path = td / "sessions.db"
         conn2 = sqlite3.connect(str(auth_db_path))
@@ -1519,7 +1519,7 @@ def test_v22_stale_epoch_carries_current_epoch():
     _orig = _guard.HomeIOGuard.check
     _guard.HomeIOGuard.check = lambda *a, **kw: None
     try:
-        from hermes_state_runtime import _epoch
+        from persistence.sqlite.authority._runtime import _epoch
         class FakeConn:
             def execute(self, sql, params=()):
                 class Row:
@@ -1535,7 +1535,7 @@ def test_v22_stale_epoch_carries_current_epoch():
         fake_conn = mock.MagicMock()
         fake_conn.execute.return_value.fetchone.return_value = fake_row
         # Directly test _epoch behavior
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal as RuntimeStoreError
         try:
             _epoch(fake_conn, 1)
             assert False, "must raise stale_epoch"
@@ -1553,7 +1553,7 @@ def test_v22_worker_persistence_not_provider_failure_live_shape(tmp_path):
     _guard.HomeIOGuard.check = lambda *a, **kw: None
     try:
         from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
-        from hermes_state_errors import classify_persistence_error
+        from persistence.sqlite._state.errors import classify_persistence_error
         from agent.kanban_turn_recovery import should_recover_turn
         import os
         os.environ['HERMES_KANBAN_TASK'] = 't_test_v22c'

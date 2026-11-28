@@ -34,12 +34,15 @@ def is_unattended(row) -> bool:
             or 'automation' in native or 'webhook_delivery' in native)
 
 
-def _unattended_unknown(records):
+def _unattended_unknown(rows, exclude_execution_ids=None):
     from gateway.session_authority import admission_row
-    return [row for row in map(admission_row, records) if row['status'] == 'unknown' and is_unattended(row)]
+    recs = [row for row in map(admission_row, rows) if row['status'] == 'unknown' and is_unattended(row)]
+    if exclude_execution_ids:
+        recs = [r for r in recs if r.get('execution_id') not in exclude_execution_ids]
+    return recs
 
 
-def settle_recovered_unattended(store, epoch) -> int:
+def settle_recovered_unattended(store, epoch, exclude_execution_ids=None) -> int:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before
     any FIFO is scheduled: settle every unattended one. Synchronous; runs off the owner loop.
     *store* is the profile's storage interface handle."""
@@ -47,7 +50,7 @@ def settle_recovered_unattended(store, epoch) -> int:
     from gateway.session_ingress_media import release_admission_media
     from persistence.core.errors import AuthorityRefusal
     settled = 0
-    for row in _unattended_unknown(store.admissions.list_unknown()):
+    for row in _unattended_unknown(store.admissions.list_unknown(), exclude_execution_ids):
         try:
             store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
                                              generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
@@ -61,7 +64,7 @@ def settle_recovered_unattended(store, epoch) -> int:
     return settled
 
 
-async def settle_unattended_unknown(authority, ref) -> bool:
+async def settle_unattended_unknown(authority, ref, exclude_execution_ids=None) -> bool:
     """The drain found an ``unknown`` head (fenced in this owner, e.g. a lost managed worker):
     settle the unattended ones through the owner's resolution. True when any settled, so the
     drain re-reads its FIFO instead of pausing; a person's ``unknown`` row still pauses it."""
@@ -72,7 +75,7 @@ async def settle_unattended_unknown(authority, ref) -> bool:
     from persistence.core.errors import AuthorityRefusal
     rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=ref.session_id)
     settled = False
-    for row in _unattended_unknown(rows):
+    for row in _unattended_unknown(rows, exclude_execution_ids):
         try:
             await authority.resolve_unknown_as_owner(ref, row['admission_id'], row['generation'],
                                                      notice=AUTOMATION_INTERRUPTED_NOTICE)

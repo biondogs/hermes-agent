@@ -25,7 +25,7 @@ cd /local/projects/software-co-twin-harness/ci/hermes-estate-twin/drill
 docker compose -p hermes-estate-twin-drill -f docker-compose.yml up -d --build
 docker exec hermes-estate-twin-drill ps -p 1 -o comm=   # -> systemd
 docker exec hermes-estate-twin-drill systemd --version | head -1  # -> systemd 255
-docker exec hermes-estate-twin-drill python3.14 --version        # -> Python 3.14.x
+docker exec hermes-estate-twin-drill python3.14 --version        # -> Python 3.14.10
 ```
 
 > **Coupling:** the drill uses the twin project’s internal network + mock-model, so a twin `make down` takes the drill’s connectivity with it — re-up both.

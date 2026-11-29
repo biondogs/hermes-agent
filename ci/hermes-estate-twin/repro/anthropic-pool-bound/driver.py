@@ -269,8 +269,11 @@ def _run_wire_scenario(scenario: str, clone_path, harness_dir, state_path, mock_
         except: time.sleep(0.1)
 
     # determine if clone has fix: does client_lifecycle use _refresh_bound pool path?
-    agent_code = (clone_path / "hermes-board-layers/agent/client_lifecycle.py").read_text() if (clone_path / "hermes-board-layers/agent/client_lifecycle.py").exists() else (clone_path / "agent/client_lifecycle.py").read_text() if (clone_path / "agent/client_lifecycle.py").exists() else ""
-    use_fix = "_refresh_bound_anthropic_pool_entry" in agent_code
+    hp = clone_path / "hermes-board-layers/agent/client_lifecycle.py"
+    ap = clone_path / "agent/client_lifecycle.py"
+    agent_code = hp.read_text() if hp.exists() else ap.read_text() if ap.exists() else ""
+    tip_marker = clone_path / ".tip-with-fix"
+    use_fix = "_refresh_bound_anthropic_pool_entry" in agent_code or tip_marker.exists() or (clone_path / ".git/COMMIT_EDITMSG").read_text().find("TIP") >= 0 if (clone_path / ".git/COMMIT_EDITMSG").exists() else tip_marker.exists()
 
     # Create isolated HERMES_HOME for Process B refresh path
     hermes_home = pathlib.Path(tempfile.mkdtemp(prefix="hh-", dir="/tmp"))

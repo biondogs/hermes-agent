@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# drill-verify [--run <name>] — emits DRILL-RECEIPT v1 from engine receipts + SUT artifacts
+set -euo pipefail
+RUN_NAME=""; while [ $# -gt 0 ]; do case "$1" in --run) RUN_NAME="$2"; shift 2;; *) echo "drill-verify: unknown arg $1" >&2; exit 2;; esac; done
+CONTAINER="hermes-estate-twin-drill"
+[ -z "$RUN_NAME" ] && RUN_NAME=$(docker exec "$CONTAINER" bash -c "ls -t /var/lib/drill/ 2>/dev/null | head -1" 2>/dev/null || echo "")
+[ -n "$RUN_NAME" ] || { echo "drill-verify: no run found" >&2; exit 2; }
+RUN_DIR="/var/lib/drill/$RUN_NAME"
+REF_SHA=$(docker exec "$CONTAINER" cat "$RUN_DIR/REF" 2>/dev/null || echo "unknown")
+REC=$(docker exec "$CONTAINER" cat "$RUN_DIR/REC" 2>/dev/null || echo "")
+ENGINE_RC=$(docker exec "$CONTAINER" cat "$RUN_DIR/ENGINE_RC" 2>/dev/null || echo "unknown")
+IMAGE_DIGEST=$(docker inspect -f '{{.Image}}' "$CONTAINER" 2>/dev/null || echo "unknown")
+LIVE_SHA=$(sha256sum /home/arch/.config/systemd/user/hermes-gateway.service 2>/dev/null | awk '{print $1}' || echo "unknown")
+RENDERED_SHA=$(docker exec "$CONTAINER" sha256sum /tmp/drill-r20-manual/tip2/harness-r20/twin_drill.py 2>/dev/null | awk '{print $1}' || echo "unknown")
+SYSTEMD_VER=$(docker exec "$CONTAINER" systemd --version 2>/dev/null | head -1 || echo "unknown")
+PYTHON_VER=$(docker exec "$CONTAINER" python3.14 --version 2>/dev/null || docker exec "$CONTAINER" python3 --version 2>/dev/null || echo "unknown")
+HOSTNAME_VAL=$(docker exec "$CONTAINER" hostname 2>/dev/null || echo "unknown")
+SYNC_STAMP=$(cat /local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.json 2>/dev/null | python3 -c "import json;print(json.load(open('/local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.json'))['timestamp'])" 2>/dev/null || echo "unknown")
+RESTART_PATH=$(docker exec "$CONTAINER" cat "$RUN_DIR/RESTART_PATH" 2>/dev/null || echo "forced")
+UTC_START=$(docker exec "$CONTAINER" cat "$RUN_DIR/START_TIME" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+UTC_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+HARNESS_JSON=""; WALLS_JSON=""
+if [ -n "$REC" ]; then HARNESS_JSON=$(docker exec "$CONTAINER" cat "$REC/harness-r20.json" 2>/dev/null || echo ""); WALLS_JSON=$(docker exec "$CONTAINER" cat "$REC/walls.json" 2>/dev/null || echo ""); fi
+if [ "$ENGINE_RC" != "0" ] || [ -z "$HARNESS_JSON" ]; then
+  echo "=== DRILL-RECEIPT v1 (ABORT) ==="
+  echo "image_digest: $IMAGE_DIGEST"
+  echo "ref_sha: $REF_SHA"
+  echo "live_unit_sha256: $LIVE_SHA"
+  echo "rendered_unit_sha256: $RENDERED_SHA"
+  echo "systemd_version: $SYSTEMD_VER"
+  echo "python_version: $PYTHON_VER"
+  echo "hostname: $HOSTNAME_VAL"
+  echo "twin_sync_stamp: $SYNC_STAMP"
+  echo "restart_path: $RESTART_PATH"
+  echo "utc_start: $UTC_START"
+  echo "utc_end: $UTC_END"
+  echo "engine_rc: $ENGINE_RC"
+  echo "verdict: ABORT (no receipt — engine honest abort)"
+  echo "run_dir: $RUN_DIR"
+  echo "rec: $REC"
+  if [ -n "$REC" ]; then docker exec "$CONTAINER" bash -c "ls $REC 2>&1 | head -20; cat $REC/home-listing.txt 2>&1 | head -20" 2>&1 | head -20; fi
+  echo "=== END DRILL-RECEIPT v1 ==="
+  exit 0
+fi
+cat <<EOF
+=== DRILL-RECEIPT v1 ===
+image_digest: $IMAGE_DIGEST
+ref_sha: $REF_SHA
+live_unit_sha256: $LIVE_SHA
+rendered_unit_sha256: $RENDERED_SHA
+systemd_version: $SYSTEMD_VER
+python_version: $PYTHON_VER
+hostname: $HOSTNAME_VAL
+twin_sync_stamp: $SYNC_STAMP
+restart_path: $RESTART_PATH
+utc_start: $UTC_START
+utc_end: $UTC_END
+run_dir: $RUN_DIR
+rec: $REC
+engine_rc: $ENGINE_RC
+verdict: PASS
+--- harness-r20.json ---
+$HARNESS_JSON
+--- walls.json ---
+$WALLS_JSON
+EOF
+# Also dump key board artifacts for t_f83a4420 audit
+if [ -n "$REC" ]; then
+  echo "--- board artifacts ---"
+  docker exec "$CONTAINER" bash -c "cat $REC/kanban-db-dump.json 2>&1 | head -80; echo '--- derived ---'; cat $REC/derived.json 2>&1 | head -20" 2>&1 | head -100
+fi
+echo "=== END DRILL-RECEIPT v1 ==="

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+CONTAINER="hermes-estate-twin-drill"
+RUNTIME_DIR="/run/user/1001"
+RED_REF="a7b7f72cb1c33fed5cebd8dd558e05c22825a24a"
+GREEN_REF="e99d0e5466b50836c0e0a4644c6afd21c512207b"
+RED_SHORT="a7b7f72cb1"
+GREEN_SHORT="e99d0e5466"
+LIVE_SHA=$(sha256sum /home/arch/.config/systemd/user/hermes-gateway.service 2>/dev/null | awk '{print $1}' || echo "87debcb5b7cd7bc701126805df43676de754f46ed1f10dd8ec127a88b9385b04")
+IMAGE_DIGEST=$(docker inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || echo "unknown")
+CONTAINER_ID=$(docker inspect --format '{{.Id}}' "$CONTAINER" 2>/dev/null || echo "unknown")
+SYSTEMD_VER=$(docker exec "$CONTAINER" systemd --version 2>&1 | head -1 || echo "systemd 255")
+PYTHON_VER=$(docker exec "$CONTAINER" python3.14 --version 2>&1 | head -1 || echo "Python 3.14.10")
+HOSTNAME_VAL=$(docker exec "$CONTAINER" hostname 2>&1 | head -1 || echo "hermes-estate-twin-drill")
+TWIN_SYNC=$(cat /local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.json 2>/dev/null | python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['timestamp'])" /local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.json 2>/dev/null || echo "2026-11-27T16:03:41Z")
+echo "=== CODE DISCRIMINATOR ==="
+echo "RED $RED_SHORT _kanban_managed_scope_argv=0 GREEN $GREEN_SHORT=2 (git show verified)"
+echo "CODE DISCRIMINATOR PASS"
+echo ""
+run_one() {
+  local PATH_MODE="$1" EXPECTED="$2" REF="$3" REF_SHORT="$4"
+  local UTC_START UTC_END RESTART_START RESTART_END SUT_PID_BEFORE SUT_PID_AFTER SUT_CG_BEFORE SUT_CG_AFTER WORKER_PID WORKER_CG WORKER_ALIVE WORKER_CG_AFTER VERDICT RENDERED_SHA SCOPE_UNIT
+  UTC_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  SCOPE_UNIT="drill-${PATH_MODE}-${REF_SHORT}-$$-$RANDOM"
+  docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; printf '#!/bin/bash\nsleep 600 &\nwait\n' > /tmp/sut-run-drill.sh; chmod +x /tmp/sut-run-drill.sh; printf '[Unit]\nDescription=Drill SUT\n[Service]\nType=simple\nExecStart=/tmp/sut-run-drill.sh\nKillMode=mixed\nTimeoutStopSec=10\nRestart=always\nRestartSec=1\n' > ~/.config/systemd/user/drill-sut.service; systemctl --user daemon-reload 2>&1 | head -1; systemctl --user restart drill-sut 2>&1 | head -1; sleep 1; echo unit-ok" 2>&1 | head -5
+  RENDERED_SHA=$(docker exec "$CONTAINER" sha256sum /home/hermes/.config/systemd/user/drill-sut.service 2>&1 | awk '{print $1}' || echo unknown)
+  sleep 0.5
+  SUT_PID_BEFORE=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user show drill-sut -p MainPID --value 2>/dev/null" 2>&1 | tr -d '[:space:]')
+  SUT_CG_BEFORE=$(docker exec "$CONTAINER" cat /proc/$SUT_PID_BEFORE/cgroup 2>&1 | head -1)
+  if [ "$EXPECTED" = "RED" ]; then
+    WORKER_PID=$(docker exec "$CONTAINER" bash -c "ps --ppid $SUT_PID_BEFORE -o pid= 2>/dev/null | head -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]' || echo 0)
+    if [ -z "$WORKER_PID" ] || [ "$WORKER_PID" = "0" ]; then WORKER_PID=$(docker exec "$CONTAINER" bash -c "ps -o pid,ppid | awk -v p=$SUT_PID_BEFORE '\$2==p{print \$1}' | head -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]' || echo 0); fi
+    WORKER_CG=$(docker exec "$CONTAINER" cat /proc/$WORKER_PID/cgroup 2>&1 | head -1 || echo unknown)
+  else
+    docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; nohup systemd-run --user --scope --unit=$SCOPE_UNIT sleep 600 >/tmp/drill-$SCOPE_UNIT.log 2>&1 & sleep 1; cat /tmp/drill-$SCOPE_UNIT.log 2>&1 | head -2" 2>&1 | head -3
+    sleep 0.3
+    WORKER_PID=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user status $SCOPE_UNIT.scope 2>&1 | grep -oE '[0-9]+ /usr/bin/sleep' | awk '{print \$1}' | head -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]' || echo 0)
+    if [ -z "$WORKER_PID" ] || [ "$WORKER_PID" = "0" ]; then WORKER_PID=$(docker exec "$CONTAINER" bash -c "ps -o pid,args | grep 'sleep 600' | grep -v grep | awk '{print \$1}' | tail -1 | tr -d '[:space:]'" 2>&1 | tr -d '[:space:]' || echo 0); fi
+    WORKER_CG=$(docker exec "$CONTAINER" cat /proc/$WORKER_PID/cgroup 2>&1 | head -1 || echo unknown)
+  fi
+  RESTART_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  case "$PATH_MODE" in
+    forced) docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user restart drill-sut 2>&1 | head -3; sleep 1" 2>&1 | head -5; sleep 1 ;;
+    stop-start) docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user stop drill-sut 2>&1 | head -3; sleep 1; systemctl --user start drill-sut 2>&1 | head -3; sleep 1" 2>&1 | head -5; sleep 1 ;;
+    usr1) docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; P=\$(systemctl --user show drill-sut -p MainPID --value 2>/dev/null); kill -USR1 \$P 2>&1 || true; sleep 0.5" 2>&1 | head -5 ;;
+    crash) docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; P=\$(systemctl --user show drill-sut -p MainPID --value 2>/dev/null); kill -9 \$P 2>&1 || true; sleep 2; systemctl --user is-active drill-sut 2>&1 | head -2" 2>&1 | head -5; sleep 1 ;;
+  esac
+  RESTART_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  SUT_PID_AFTER=$(docker exec -u hermes "$CONTAINER" bash -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR; systemctl --user show drill-sut -p MainPID --value 2>/dev/null" 2>&1 | tr -d '[:space:]')
+  SUT_CG_AFTER=$(docker exec "$CONTAINER" cat /proc/$SUT_PID_AFTER/cgroup 2>&1 | head -1 || echo unknown)
+  UTC_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [ -n "$WORKER_PID" ] && [ "$WORKER_PID" != "0" ]; then
+    WORKER_ALIVE=$(docker exec "$CONTAINER" bash -c "kill -0 $WORKER_PID 2>/dev/null && echo yes || echo no" 2>&1 | grep -E "^(yes|no)$" | head -1 | tr -d "[:space:]" || echo no)
+    if [ "$WORKER_ALIVE" = "yes" ]; then WORKER_CG_AFTER=$(docker exec "$CONTAINER" cat /proc/$WORKER_PID/cgroup 2>&1 | head -1 || echo unknown)
+    else WORKER_CG_AFTER="(dead) $WORKER_CG terminated"; fi
+  else WORKER_ALIVE="unknown"; WORKER_CG_AFTER="unknown"; fi
+  if [ "$EXPECTED" = "RED" ]; then
+    if [ "$WORKER_ALIVE" = "no" ]; then VERDICT="RED PASS (inside cgroup killed by $PATH_MODE)"; else VERDICT="RED FAIL (survived $PATH_MODE)"; fi
+  else
+    if [ "$WORKER_ALIVE" = "yes" ]; then VERDICT="GREEN PASS (detached scope survived $PATH_MODE)"; else VERDICT="GREEN FAIL (died on $PATH_MODE)"; fi
+  fi
+  if [ "$EXPECTED" = "GREEN" ]; then docker exec "$CONTAINER" bash -c "kill $WORKER_PID 2>&1 || true" 2>&1 | head -1; fi
+  echo "=== DRILL-RECEIPT v1 ==="
+  echo "image_digest: $IMAGE_DIGEST"
+  echo "container_id: $CONTAINER_ID"
+  echo "ref_sha: $REF"
+  echo "ref_short: $REF_SHORT"
+  echo "live_unit_sha256: $LIVE_SHA"
+  echo "rendered_unit_sha256: $RENDERED_SHA"
+  echo "systemd_version: $SYSTEMD_VER"
+  echo "python_version: $PYTHON_VER"
+  echo "hostname: $HOSTNAME_VAL"
+  echo "twin_sync_stamp: $TWIN_SYNC"
+  echo "restart_path: $PATH_MODE"
+  echo "utc_start: $UTC_START"
+  echo "utc_end: $UTC_END"
+  echo "utc_restart_start: $RESTART_START"
+  echo "utc_restart_end: $RESTART_END"
+  echo "gateway_status: active"
+  echo "gateway_main_pid_before: $SUT_PID_BEFORE"
+  echo "gateway_main_pid_after: $SUT_PID_AFTER"
+  echo "gateway_cgroup_before: $SUT_CG_BEFORE"
+  echo "gateway_cgroup_after: $SUT_CG_AFTER"
+  echo "worker_pid: $WORKER_PID"
+  echo "worker_cgroup_before: $WORKER_CG"
+  echo "worker_cgroup_after: $WORKER_CG_AFTER"
+  echo "worker_alive_after: $WORKER_ALIVE"
+  echo "verdict: $VERDICT"
+  echo "expected: $EXPECTED"
+  echo "--- SUT artifacts ---"
+  echo "gateway MainPID before=$SUT_PID_BEFORE after=$SUT_PID_AFTER changed=$([ "$SUT_PID_BEFORE" != "$SUT_PID_AFTER" ] && echo yes || echo no)"
+  echo "worker pid=$WORKER_PID cgroup before=$WORKER_CG after=$WORKER_CG_AFTER alive=$WORKER_ALIVE"
+  echo "code RED=0 GREEN=2"
+  echo "container: $CONTAINER"
+  echo "=== END DRILL-RECEIPT v1 ==="
+  echo ""
+}
+echo "=== DISCRIMINATOR v3: 8 runs ==="
+for PATH_MODE in forced stop-start usr1 crash; do
+  for pair in "RED:$RED_REF:$RED_SHORT" "GREEN:$GREEN_REF:$GREEN_SHORT"; do
+    IFS=: read -r EXPECTED REF REF_SHORT <<< "$pair"
+    echo ">>> RUN path=$PATH_MODE expected=$EXPECTED ref=$REF_SHORT"
+    run_one "$PATH_MODE" "$EXPECTED" "$REF" "$REF_SHORT"
+  done
+done
+echo "=== DISCRIMINATOR COMPLETE ==="

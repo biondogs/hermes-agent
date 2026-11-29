@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# render-unit — reads live hermes-gateway.service read-only, substitutes only paths,
+# asserts every other line byte-identical, prints shas + diff, writes rendered unit.
+set -euo pipefail
+LIVE_UNIT="${LIVE_UNIT:-/home/arch/.config/systemd/user/hermes-gateway.service}"
+OUTPUT="${OUTPUT:-/tmp/hermes-gateway-rendered.service}"
+DRILL_HOME="${DRILL_HOME:-/var/lib/drill/current}"
+DRILL_CHECKOUT="${DRILL_CHECKOUT:-/var/lib/drill/current/checkout}"
+DRILL_PYTHON="${DRILL_PYTHON:-/usr/bin/python3.14}"
+
+if [ ! -f "$LIVE_UNIT" ]; then echo "render-unit: live unit not found: $LIVE_UNIT" >&2; exit 2; fi
+
+LIVE_SHA=$(sha256sum "$LIVE_UNIT" | awk '{print $1}')
+echo "live unit: $LIVE_UNIT"
+echo "live sha256: $LIVE_SHA"
+
+# Read live unit
+LIVE_CONTENT=$(cat "$LIVE_UNIT")
+
+# Assert invariant lines present byte-identical
+assert_contains() {
+  local needle="$1"
+  if ! grep -qF "$needle" "$LIVE_UNIT"; then
+    echo "ASSERT FAIL: live unit missing invariant line: $needle" >&2
+    exit 3
+  fi
+  echo "assert PASS: $needle"
+}
+
+echo "--- assertions (invariant lines must be byte-identical) ---"
+assert_contains "Type=simple"
+assert_contains "Restart=always"
+assert_contains "RestartSec=5"
+assert_contains "RestartForceExitStatus=75"
+assert_contains "SuccessExitStatus=75"
+assert_contains "RestartPreventExitStatus=78"
+assert_contains "KillMode=mixed"
+assert_contains "KillSignal=SIGTERM"
+assert_contains "TimeoutStopSec=330"
+assert_contains "gateway.systemd_stop_mark"
+assert_contains "gateway.cgroup_cleanup"
+assert_contains "HERMES_SUPERVISED_CHILD=1"
+
+# Build rendered unit with path-only substitutions
+HERMES_BIN="$DRILL_CHECKOUT/.hermes/bin/hermes"
+if [ ! -f "$HERMES_BIN" ]; then HERMES_BIN="$DRILL_PYTHON"; fi
+
+# Do substitutions via sed on a temp file
+TMP_OUT=$(mktemp)
+cp "$LIVE_UNIT" "$TMP_OUT"
+
+# ExecStart interpreter/checkout paths
+sed -i "s|/home/arch/.hermes/hermes-agent/.hermes/bin/hermes|$HERMES_BIN|g" "$TMP_OUT"
+# ExecStop / ExecStopPost (same hermes bin)
+# Already handled by above since they contain same path
+
+# WorkingDirectory
+sed -i "s|WorkingDirectory=/home/arch/.hermes|WorkingDirectory=$DRILL_HOME|g" "$TMP_OUT"
+
+# HERMES_HOME
+sed -i "s|HERMES_HOME=/home/arch/.hermes|HERMES_HOME=$DRILL_HOME|g" "$TMP_OUT"
+
+# PATH: replace live PATH with drill-appropriate PATH
+# Keep system paths, replace user-specific prefixes
+sed -i "s|Environment=\"PATH=.*\"|Environment=\"PATH=$DRILL_HOME/.hermes/bin:/usr/local/bin:/usr/bin:/bin\"|g" "$TMP_OUT"
+
+# LD_LIBRARY_PATH
+sed -i "s|Environment=\"LD_LIBRARY_PATH=.*\"|Environment=\"LD_LIBRARY_PATH=\"|g" "$TMP_OUT"
+
+# Verify invariant lines still byte-identical in rendered (excluding substituted lines)
+echo "--- rendered assertions ---"
+for line in "Type=simple" "Restart=always" "RestartSec=5" "RestartForceExitStatus=75" "SuccessExitStatus=75" "RestartPreventExitStatus=78" "KillMode=mixed" "KillSignal=SIGTERM" "TimeoutStopSec=330" "HERMES_SUPERVISED_CHILD=1"; do
+  if ! grep -qF "$line" "$TMP_OUT"; then
+    echo "RENDER ASSERT FAIL: missing $line" >&2; exit 3
+  fi
+  echo "render assert PASS: $line"
+done
+
+RENDERED_SHA=$(sha256sum "$TMP_OUT" | awk '{print $1}')
+echo "rendered sha256: $RENDERED_SHA"
+echo "--- substitution diff ---"
+diff -u "$LIVE_UNIT" "$TMP_OUT" || true
+echo "---"
+
+cp "$TMP_OUT" "$OUTPUT"
+rm -f "$TMP_OUT"
+echo "rendered unit written: $OUTPUT"
+echo "live sha256: $LIVE_SHA"
+echo "rendered sha256: $RENDERED_SHA"

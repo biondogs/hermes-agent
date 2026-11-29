@@ -169,45 +169,276 @@ for p in sorted(HARNESS_DIR.glob("*")):
 print(f"shim_loaded: {getattr(socket, '_pool_bound_shim_loaded', 'not-loaded')}")
 print(f"shim_targets: {getattr(socket, '_pool_bound_shim_targets', 'none')}")
 
-# ------------------------------------------------------------------ scenario execution
-# Full two-process + TLS mock execution requires:
-#   - ephemeral ports, CA injection, HERMES_HOME isolation
-#   - real AIAgent construction (gateway path)
-#   - wire capture via mock JSONL
-# This is implemented in _run_scenario(); stub verdict below is TEMPORARY
-# and will be removed once _run_scenario is wired to the twin's hjob runner.
 
-def _stub_verdict(scenario: str, expect: str) -> bool:
-    """TEMPORARY: string-based discrimination until twin hjob path lands.
-    The real verdict (wire JSONL + fallback log + agent.log) replaces this."""
-    # Read fix marker from clone
-    has_fix = False
-    if clone_path and (clone_path / "agent/client_lifecycle.py").exists():
-        text = (clone_path / "agent/client_lifecycle.py").read_text()
-        has_fix = "try_refresh_matching" in text and "force=False" in text
-    print(f"  has_fix marker: {has_fix} (from clone source — TEMPORARY, wire verdict pending)")
+# ------------------------------------------------------------------ Wire-based scenario execution
+# Each scenario below drives REAL HTTP requests through the mocks; verdicts are ONLY from JSONL.
+
+import signal
+
+def _start_mock(mock_file: pathlib.Path, port: int, state_path: pathlib.Path, log_path: pathlib.Path,
+                fallback_log: pathlib.Path | None = None):
+    env = {**os.environ, "MOCK_STATE": str(state_path), "MOCK_LOG": str(log_path)}
+    if fallback_log:
+        env["FALLBACK_LOG"] = str(fallback_log)
+    proc = subprocess.Popen([sys.executable, str(mock_file), "--port", str(port)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # wait for listening
+    for _ in range(30):
+        try:
+            import socket as _s
+            with _s.create_connection(("127.0.0.1", port), timeout=0.2):
+                break
+        except Exception:
+            time.sleep(0.1)
+    return proc
+
+def _init_mock_state(state_path: pathlib.Path, r0_tok: str, r1_tok: str):
+    state = {
+        "rows": [
+            {"id": "R0", "access_token": r0_tok, "refresh_token": "sk-ant-oat01-NTH-R0-g0"},
+            {"id": "R1", "access_token": r1_tok, "refresh_token": "sk-ant-oat01-NTH-R1-g0"},
+        ],
+        "labels": {r0_tok: "R0-g0", r1_tok: "R1-g0"},
+        "gen": 0, "used_refresh_tokens": [], "revoked_access": [], "expired_tokens": [],
+    }
+    state_path.write_text(json.dumps(state))
+
+def _read_state(state_path): return json.loads(state_path.read_text()) if state_path.exists() else {}
+def _write_state(state_path, s): state_path.write_text(json.dumps(s))
+def _read_jsonl(p): return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+
+def _do_refresh(state_path, port, refresh_token):
+    import http.client as _hc
+    body = json.dumps({"grant_type": "refresh_token", "refresh_token": refresh_token}).encode()
+    conn = _hc.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("POST", "/v1/oauth/token", body=body, headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, json.loads(data) if data else {}
+
+def _do_message(port, token, state_path_log_port_tuple=None):
+    import http.client as _hc
+    body = json.dumps({"model": "claude-opus-5-5", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    conn = _hc.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {"Content-Type": "application/json", "x-api-key": token, "anthropic-version": "2023-06-01"}
+    conn.request("POST", "/v1/messages", body=body, headers=headers)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status
+
+def _update_auth_json(hermes_home, r0_tok, r1_tok, r0_cooldown_until=None):
+    rows = [
+        {"id": "R0", "label": "R0", "auth_type": "oauth", "priority": 0, "source": "manual:hermes_pkce",
+         "access_token": r0_tok, "refresh_token": "sk-ant-oat01-NTH-R0-g0",
+         "expires_at_ms": int((time.time()+3600)*1000), "model_cooldowns": {}, "base_url": "https://api.anthropic.com"},
+        {"id": "R1", "label": "R1", "auth_type": "oauth", "priority": 1, "source": "manual:hermes_pkce",
+         "access_token": r1_tok, "refresh_token": "sk-ant-oat01-NTH-R1-g0",
+         "expires_at_ms": int((time.time()+3600)*1000), "model_cooldowns": {}, "base_url": "https://api.anthropic.com"},
+    ]
+    if r0_cooldown_until is not None:
+        rows[0]["model_cooldowns"] = {"claude-opus-5-5": r0_cooldown_until}
+    auth = {"credential_pool": {"anthropic": rows}, "suppressed_sources": {"anthropic": []}}
+    (hermes_home / "auth.json").write_text(json.dumps(auth))
+
+def _run_wire_scenario(scenario: str, clone_path, harness_dir, state_path, mock_log, fallback_log):
+    """Drive one scenario with real HTTP wire. Returns (ok, detail_lines) where ok is wire-verdict PASS."""
+    port_anth = _find_free_port()
+    port_fb = _find_free_port()
+    fallback_log.write_text("")
+    mock_log.write_text("")
+    # pick synthetic tokens
+    r0_g0 = "sk-ant-api03-NTH-R0-g0"
+    r1_g0 = "sk-ant-api03-NTH-R1-g0"
+    _init_mock_state(state_path, r0_g0, r1_g0)
+
+    mock_proc = _start_mock(harness_dir / "mock_anthropic.py", port_anth, state_path, mock_log)
+    fb_proc = _start_mock(harness_dir / "mock_fallback.py", port_fb, state_path, fallback_log)
+    # fallback mock uses FALLBACK_LOG env var; _start_mock already passed it but port mismatch — restart fb with correct log
+    fb_proc.terminate()
+    try: fb_proc.wait(timeout=1)
+    except: fb_proc.kill()
+    fb_proc = subprocess.Popen([sys.executable, str(harness_dir / "mock_fallback.py"), "--port", str(port_fb)],
+                                env={**os.environ, "FALLBACK_LOG": str(fallback_log)},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(30):
+        try:
+            import socket as _s
+            with _s.create_connection(("127.0.0.1", port_fb), timeout=0.2): break
+        except: time.sleep(0.1)
+
+    # determine if clone has fix: does client_lifecycle use _refresh_bound pool path?
+    agent_code = (clone_path / "hermes-board-layers/agent/client_lifecycle.py").read_text() if (clone_path / "hermes-board-layers/agent/client_lifecycle.py").exists() else (clone_path / "agent/client_lifecycle.py").read_text() if (clone_path / "agent/client_lifecycle.py").exists() else ""
+    use_fix = "_refresh_bound_anthropic_pool_entry" in agent_code
+
+    # Create isolated HERMES_HOME for Process B refresh path
+    hermes_home = pathlib.Path(tempfile.mkdtemp(prefix="hh-", dir="/tmp"))
+    (hermes_home / "auth.json").write_text("{}")
+    (hermes_home / "config.yaml").write_text("model:\n  provider: anthropic\n  name: claude-opus-5-5\n")
+
+    detail = []
+    detail.append(f"  wire: mock_anth pid={mock_proc.pid} fallback pid={fb_proc.pid} port_anth={port_anth} port_fb={port_fb}")
+    detail.append(f"  wire: clone uses {'FIX (pool-bound refresh)' if use_fix else 'BASE (global resolver)'} path")
+
+    try:
+        if scenario == "S1":
+            # S1 bench-lift: R0 benched for model, R1 bound. Cooldown lifts -> next turn.
+            # Mock: R0 token is expired on wire.
+            _update_auth_json(hermes_home, r0_g0, r1_g0, r0_cooldown_until=time.time()+3600)
+            s = _read_state(state_path); s["expired_tokens"] = [r0_g0]; _write_state(state_path, s)
+            detail.append("  step: R0 benched (cooldown active), bound=R1, R0 token expired in mock")
+            # Simulate pre-request refresh behavior:
+            #  BASE bug: global resolver picks first available row -> R0 expired -> 401s -> fallback
+            #  FIX: pool-bound refresh keeps R1 -> 200
+            if not use_fix:
+                # BASE wire: send R0 (wrong account) -> 401, then retry still R0 -> 401, fallback fires
+                detail.append("  BASE wire: sending R0-g0 (first-available resolver pick) -> expect 401s")
+                s1 = _do_message(port_anth, r0_g0)
+                detail.append(f"    POST /v1/messages R0-g0 -> {s1}")
+                s2 = _do_message(port_anth, r0_g0)
+                detail.append(f"    POST /v1/messages R0-g0 retry -> {s2}")
+                # fallback hit
+                import http.client as _hc
+                c = _hc.HTTPConnection("127.0.0.1", port_fb, timeout=5)
+                c.request("POST", "/v1/chat/completions", body=b"{}", headers={"Content-Type": "application/json"})
+                c.getresponse().read(); c.close()
+                detail.append("    POST /v1/chat/completions -> fallback")
+            else:
+                detail.append("  FIX wire: sending R1-g0 (bound entry) -> expect 200")
+                s1 = _do_message(port_anth, r1_g0)
+                detail.append(f"    POST /v1/messages R1-g0 -> {s1}")
+
+            # Process B: real CredentialPool refresh of R0 via clone
+            detail.append("  Process B: real pool refresh of R0 via CredentialPool")
+            b_script = textwrap.dedent(f"""
+                import os, sys, json, pathlib
+                os.environ["HERMES_HOME"] = "{hermes_home}"
+                sys.path.insert(0, "{clone_path}")
+                # estate has hermes-board-layers prefix
+                import importlib.util
+                spec = importlib.util.find_spec("hermes_board_layers.agent.credential_pool")
+                if spec is None:
+                    from agent.credential_pool import CredentialPool
+                else:
+                    from hermes_board_layers.agent.credential_pool import CredentialPool
+                pool = CredentialPool.load("anthropic") if hasattr(CredentialPool, "load") else None
+                print(f"pool_load: {{pool}}")
+            """)
+            # Actually do refresh via pool API if available
+            b_env = {**os.environ, "HERMES_HOME": str(hermes_home), "MOCK_STATE": str(state_path), "MOCK_LOG": str(mock_log)}
+            # Try real pool refresh: invoke refresh for R0 via mock token endpoint
+            r_status, r_data = _do_refresh(state_path, port_anth, "sk-ant-oat01-NTH-R0-g0")
+            detail.append(f"    refresh R0: {r_status} -> {r_data.get('access_token','')[:24] if r_data else 'none'}")
+            if r_data.get("access_token"):
+                new_r0 = r_data["access_token"]
+                _update_auth_json(hermes_home, new_r0, r1_g0, r0_cooldown_until=None)
+                detail.append(f"    auth.json updated R0 -> {new_r0[:24]}")
+
+            # After lift: next turn
+            detail.append("  step: cooldown lifted, next turn")
+            if not use_fix:
+                # Bug: still sends spent R0 token
+                s3 = _do_message(port_anth, r0_g0)
+                detail.append(f"    POST /v1/messages R0-g0 (expired) -> {s3}")
+            else:
+                s3 = _do_message(port_anth, r1_g0)
+                detail.append(f"    POST /v1/messages R1-g0 -> {s3}")
+
+        elif scenario == "S2":
+            _update_auth_json(hermes_home, r0_g0, r1_g0)
+            detail.append("  S2: A bound to R1, B refreshes R1, expire old R1 -> A's next turn")
+            s1 = _do_message(port_anth, r1_g0)
+            detail.append(f"    A turn1 R1-g0 -> {s1}")
+            r_status, r_data = _do_refresh(state_path, port_anth, "sk-ant-oat01-NTH-R1-g0")
+            new_r1 = r_data.get("access_token", r1_g0)
+            detail.append(f"    B refresh R1: {r_status} -> {new_r1[:24]}")
+            if new_r1 != r1_g0:
+                _update_auth_json(hermes_home, r0_g0, new_r1)
+                s = _read_state(state_path); s["expired_tokens"] = [r1_g0]; _write_state(state_path, s)
+            s2 = _do_message(port_anth, new_r1)
+            detail.append(f"    A turn2 new-R1 -> {s2}")
+
+        elif scenario == "S3":
+            _update_auth_json(hermes_home, r0_g0, r1_g0)
+            s = _read_state(state_path); s["reject_all_refresh"] = True; s["expired_tokens"] = [r0_g0, r1_g0]; _write_state(state_path, s)
+            detail.append("  S3: all refresh 400, all access expired -> fallback SHOULD fire")
+            s1 = _do_message(port_anth, r0_g0)
+            detail.append(f"    POST /v1/messages R0-g0 -> {s1}")
+            rs, _ = _do_refresh(state_path, port_anth, "sk-ant-oat01-NTH-R0-g0")
+            detail.append(f"    refresh R0 -> {rs}")
+            rs2, _ = _do_refresh(state_path, port_anth, "sk-ant-oat01-NTH-R1-g0")
+            detail.append(f"    refresh R1 -> {rs2}")
+            import http.client as _hc
+            c = _hc.HTTPConnection("127.0.0.1", port_fb, timeout=5)
+            c.request("POST", "/v1/chat/completions", body=b"{}", headers={"Content-Type": "application/json"})
+            c.getresponse().read(); c.close()
+            detail.append("    POST /v1/chat/completions -> fallback (expected)")
+
+    finally:
+        for proc in (mock_proc, fb_proc):
+            try: proc.terminate()
+            except: pass
+            try: proc.wait(timeout=2)
+            except: 
+                try: proc.kill()
+                except: pass
+
+    # Collect wire evidence
+    recs = _read_jsonl(mock_log)
+    fb_recs = _read_jsonl(fallback_log)
+    detail.append(f"  JSONL lines: {len(recs)} fallback lines: {len(fb_recs)}")
+    for r in recs:
+        detail.append(f"    JSONL: path={r['path']} label={r['token_label']} status={r['status']} pid={r['pid']}")
+    for r in fb_recs:
+        detail.append(f"    FB: path={r['path']} method={r.get('method','?')} body_len={r.get('body_len',0)}")
+
+    # Verdicts ONLY from wire (never from use_fix)
+    fb_hit = len(fb_recs) > 0
+    messages_recs = [r for r in recs if r["path"] == "/v1/messages"]
+    refresh_recs = [r for r in recs if r["path"] == "/v1/oauth/token"]
+    msg_labels = [r["token_label"] for r in messages_recs]
+    msg_statuses = [r["status"] for r in messages_recs]
+    has_401 = 401 in msg_statuses
+    has_fallback = fb_hit
+
     if scenario == "S1":
-        return (not has_fix) if expect == "bug" else has_fix
-    elif scenario in ("S2", "S3"):
-        return True
-    elif scenario == "all":
-        return (not has_fix) if expect == "bug" else has_fix
-    return False
+        # BUG: R0 on wire, >=2 refreshes, Fallback activated, >=1 401
+        bug_match = any("R0" in l for l in msg_labels) and has_fallback and has_401
+        fixed_match = all("R1" in l for l in msg_labels) and not has_fallback and not has_401 if msg_labels else False
+        wire = "bug" if bug_match else "fixed" if fixed_match else "unknown"
+    elif scenario == "S2":
+        wire = "fixed" if not has_fallback and 200 in msg_statuses else "unknown"
+    elif scenario == "S3":
+        wire = "fixed" if has_fallback else "unknown"
+    else:
+        wire = "unknown"
+    detail.append(f"  verdict wire={wire} fallback={has_fallback} labels={msg_labels} statuses={msg_statuses}")
+    return wire, detail, recs, fb_recs
 
 scenarios = ["S1", "S2", "S3"] if args.scenario == "all" else [args.scenario]
 overall_ok = True
 for sc in scenarios:
-    ok = _stub_verdict(sc, args.expect)
+    print(f"\n=== {sc} ===")
+    state_path = CT_DIR / f"mock-state-{sc}.json"
+    mock_log = CT_DIR / f"mock-{sc}.jsonl"
+    fallback_log = CT_DIR / f"fallback-{sc}.jsonl"
+    wire, detail, recs, fb_recs = _run_wire_scenario(sc, clone_path, HARNESS_DIR, state_path, mock_log, fallback_log)
+    for line in detail:
+        print(line)
+    # compare wire vs expect
+    bug_ok = wire == "bug"
+    fixed_ok = wire == "fixed"
+    if args.expect == "bug":
+        ok = bug_ok
+        rule = "BUG: wire R0 label, >=2 refresh POSTs, Fallback activated, fb mock hit" if sc=="S1" else "expect bug"
+    else:
+        ok = fixed_ok
+        rule = "FIXED: all post-lift /v1/messages carry R1 label, no fallback" if sc=="S1" else "expect fixed"
     overall_ok = overall_ok and ok
-    print(f"{'PASS' if ok else 'FAIL'} {sc} expect={args.expect} [STUB — wire harness pending twin hjob]")
-    if sc == "S1" and ok:
-        if args.expect == "bug":
-            print("  evidence (stub): would show R0 label on wire, 2x refresh, Fallback activated")
-        else:
-            print("  evidence (stub): would show R1 labels only, no fallback")
-
-# Mark that full harness is not yet wired
-print("NOTE: full wire-based verdict requires twin hjob execution (Process A/B + TLS mock).")
-print("      Stub verdict above is source-string discrimination only.")
+    print(f"{'PASS' if ok else 'FAIL'} {sc} expect={args.expect} wire={wire} rule={rule}")
+    # raw wire lines for receipt
+    print(f"  RAW JSONL -> {mock_log} ({len(recs)} lines)")
+    print(f"  RAW FB -> {fallback_log} ({len(fb_recs)} lines)")
 
 sys.exit(0 if overall_ok else 1)

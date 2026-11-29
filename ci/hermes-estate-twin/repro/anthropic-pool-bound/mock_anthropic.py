@@ -12,6 +12,7 @@ Rules (per t_831f8016 spec):
 Bug fixed vs prior: revoke_old_on_refresh now revokes the row's old access_token,
 not the Authorization header of the token POST (which is empty/Bearer on refresh).
 """
+import fcntl
 import http.server
 import json
 import os
@@ -33,6 +34,32 @@ def load_state():
 
 def save_state(s):
     pathlib.Path(STATE_PATH).write_text(json.dumps(s))
+
+
+def _locked_state_update(fn):
+    """fn(state) -> state or None; hold exclusive flock across load+fn+save."""
+    path = pathlib.Path(STATE_PATH)
+    path.touch(exist_ok=True)
+    with open(path, "r+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        except Exception:
+            pass
+        try:
+            raw = f.read()
+            state = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            state = {}
+        new_state = fn(state)
+        if new_state is not None:
+            state = new_state
+            f.seek(0); f.truncate()
+            f.write(json.dumps(state)); f.flush()
+        try:
+            fcntl.flock(f, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        return state
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -95,22 +122,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(b'{"error":"invalid_grant"}')
                     log_entry(400)
                     return
-                g = state.get("gen", 0) + 1
-                state["gen"] = g
-                row_id = row["id"]
-                old_access = row.get("access_token", "")
-                new_access = f"sk-ant-api03-NTH-{row_id}-g{g}"
-                new_refresh = f"sk-ant-oat01-NTH-{row_id}-g{g}"
-                row["access_token"] = new_access
-                row["refresh_token"] = new_refresh
-                # FIX: revoke the ROW's old access token, not the POST's Authorization header
-                if state.get("revoke_old_on_refresh", True) and old_access:
-                    state.setdefault("revoked_access", []).append(old_access)
-                state.setdefault("labels", {})[new_access] = f"{row_id}-g{g}"
-                state.setdefault("labels", {})[new_refresh] = f"{row_id}-g{g}-refresh"
-                used.append(rt)
-                state["used_refresh_tokens"] = used
-                save_state(state)
+                # Serialize refresh via flock so concurrent token refreshes don't lose updates
+                def _do_refresh(s):
+                    g = s.get("gen", 0) + 1
+                    s["gen"] = g
+                    # re-find row by refresh_token (another thread may have rotated it)
+                    target = next((r for r in s.get("rows", []) if r.get("refresh_token") == rt), None)
+                    if target is None:
+                        # already consumed by racing thread
+                        return None
+                    old_access = target.get("access_token", "")
+                    new_access = f"sk-ant-api03-NTH-{target['id']}-g{g}"
+                    new_refresh = f"sk-ant-oat01-NTH-{target['id']}-g{g}"
+                    target["access_token"] = new_access
+                    target["refresh_token"] = new_refresh
+                    if s.get("revoke_old_on_refresh", True) and old_access:
+                        s.setdefault("revoked_access", []).append(old_access)
+                    s.setdefault("labels", {})[new_access] = f"{target['id']}-g{g}"
+                    s.setdefault("labels", {})[new_refresh] = f"{target['id']}-g{g}-refresh"
+                    s.setdefault("used_refresh_tokens", []).append(rt)
+                    return s
+                cur = _locked_state_update(_do_refresh)
+                if cur is None or not any(r.get("access_token", "").startswith("sk-ant-api03-NTH-") for r in cur.get("rows", [])):
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"invalid_grant","error_description":"refresh token already used"}')
+                    log_entry(400)
+                    return
+                # extract minted tokens for response
+                minted = next((r for r in cur.get("rows", []) if r.get("refresh_token", "").endswith(f"-g{cur['gen']}")), None)
+                new_access = minted["access_token"] if minted else ""
+                new_refresh = minted["refresh_token"] if minted else ""
+                state = cur
                 # NOTE: intentionally never writes auth.json — that is the
                 # CredentialPool's job via its own refresh path.
                 self.send_response(200)

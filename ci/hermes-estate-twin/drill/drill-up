@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# drill-up --ref <rev> [--run <name>] — board-integrated: engine drives throwaway gateway+card
+# drill-up --ref <rev> [--run <name>] [--path forced|stop-start|usr1|crash] — board-integrated: engine drives throwaway gateway+card
 set -euo pipefail
-REF=""; RUN_NAME=""
-while [ $# -gt 0 ]; do case "$1" in --ref) REF="$2"; shift 2;; --run) RUN_NAME="$2"; shift 2;; *) echo "drill-up: unknown arg $1" >&2; exit 2;; esac; done
+REF=""; RUN_NAME=""; RESTART_PATH="forced"
+while [ $# -gt 0 ]; do case "$1" in --ref) REF="$2"; shift 2;; --run) RUN_NAME="$2"; shift 2;; --path) RESTART_PATH="$2"; shift 2;; *) echo "drill-up: unknown arg $1" >&2; exit 2;; esac; done
 [ -n "$REF" ] || { echo "drill-up --ref <rev> required" >&2; exit 2; }
 CONTAINER="hermes-estate-twin-drill"
 docker ps --format "{{.Names}}" | grep -qx "$CONTAINER" || { echo "drill-up: container $CONTAINER not running" >&2; exit 3; }
@@ -14,11 +14,11 @@ RUN_DIR="/var/lib/drill/$RUN_NAME"
 RND=$(( $(date +%s) % 900 + 100 ))
 REC="/tmp/dr-r20-$RND-receipts"
 if [[ "$SHA" == a7b7f72cb1* ]]; then TIP="/tmp/drill-r20-manual/tip-red"; else TIP="/tmp/drill-r20-manual/tip2"; fi
-echo "drill-up: ref=$REF sha=$SHA run=$RUN_NAME rec=$REC tip=$TIP"
+echo "drill-up: ref=$REF sha=$SHA run=$RUN_NAME rec=$REC tip=$TIP path=$RESTART_PATH"
 docker exec "$CONTAINER" bash -c "if [ ! -f $TIP/harness-r20/twin_drill.py ]; then cp -r /tmp/drill-r20-manual/tip2/harness-r20 $TIP/harness-r20 2>&1; fi" 2>&1 | head -5
-docker exec "$CONTAINER" bash -c "PYTHONPATH=/tmp/hermes-venv/lib/python3.14/site-packages:$TIP:\$PYTHONPATH DRILL_TIP=$TIP DRILL_TIP_SHA=$SHA DRILL_RECEIPTS=$REC DRILL_RND=$RND DRILL_MOCK_SRC=$TIP/harness-r20/mock.py python3 $TIP/harness-r20/twin_drill.py" 2>&1 || RC=$?
+docker exec "$CONTAINER" bash -c "PYTHONPATH=/tmp/hermes-venv/lib/python3.14/site-packages:$TIP:\$PYTHONPATH DRILL_TIP=$TIP DRILL_TIP_SHA=$SHA DRILL_RECEIPTS=$REC DRILL_RND=$RND DRILL_MOCK_SRC=$TIP/harness-r20/mock.py DRILL_RESTART_PATH=$RESTART_PATH python3 $TIP/harness-r20/twin_drill.py" 2>&1 || RC=$?
 RC=${RC:-0}
-docker exec "$CONTAINER" bash -c "mkdir -p $RUN_DIR 2>/dev/null; echo $SHA > $RUN_DIR/REF 2>/dev/null; echo $REC > $RUN_DIR/REC 2>/dev/null; echo $RND > $RUN_DIR/RND 2>/dev/null; date -u +%Y-%m-%dT%H:%M:%SZ > $RUN_DIR/START_TIME 2>/dev/null; echo $RC > $RUN_DIR/ENGINE_RC 2>/dev/null; echo drill-up-inner-done" 2>&1 | tail -3
+docker exec "$CONTAINER" bash -c "mkdir -p $RUN_DIR 2>/dev/null; echo $SHA > $RUN_DIR/REF 2>/dev/null; echo $REC > $RUN_DIR/REC 2>/dev/null; echo $RND > $RUN_DIR/RND 2>/dev/null; date -u +%Y-%m-%dT%H:%M:%SZ > $RUN_DIR/START_TIME 2>/dev/null; echo $RC > $RUN_DIR/ENGINE_RC 2>/dev/null; echo $RESTART_PATH > $RUN_DIR/RESTART_PATH 2>/dev/null; echo drill-up-inner-done" 2>&1 | tail -3
 echo "RUN_DIR=$RUN_DIR"
 echo "REC=$REC"
 echo "RC=$RC"

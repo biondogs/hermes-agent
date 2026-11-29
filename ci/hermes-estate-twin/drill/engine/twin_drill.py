@@ -24,8 +24,16 @@ MOCK_SRC = Path(os.environ.get("DRILL_MOCK_SRC", "/tmp/proto_r20_mock.py"))
 SETTLE_S = int(os.environ.get("DRILL_SETTLE_S", "25"))
 BOUNCE2 = os.environ.get("DRILL_BOUNCE2", "1") != "0"
 DISCRIMINATOR = os.environ.get("DRILL_DISCRIMINATOR", "0") == "1"
+RESTART_PATH = os.environ.get("DRILL_RESTART_PATH", "forced")
 DETACHED_SCOPE_DIR = Path(os.environ.get("DETACHED_SCOPE_DIR", "/tmp/detached-scopes-r20"))
 _SHIM_DIR: Path | None = None
+
+def _restart_sig(path: str) -> int:
+    m = {"forced": signal.SIGTERM, "stop-start": signal.SIGTERM, "usr1": signal.SIGUSR1, "crash": signal.SIGTERM}
+    return m.get(path, signal.SIGTERM)
+
+def _restart_label(path: str) -> str:
+    return {"forced": "SIGTERM", "stop-start": "SIGTERM(stop-start)", "usr1": "SIGUSR1", "crash": "SIGTERM(crash)"}.get(path, "SIGTERM")
 
 def log(msg):
     print(f"[{MARK}] {time.strftime('%H:%M:%S')} {msg}", flush=True)
@@ -51,7 +59,8 @@ def hermes_cli(args, home, khome, timeout=90):
     env = os.environ.copy()
     env.update({"HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(khome),
                 "HERMES_KANBAN_BOARD": "default", "PYTHONPATH": str(TIP)})
-    r = sh([sys.executable, str(TIP / "hermes")] + args, env=env, timeout=timeout)
+    _py2 = "/tmp/hermes-venv/bin/python" if Path("/tmp/hermes-venv/bin/python").exists() else sys.executable
+    r = sh([_py2, str(TIP / "hermes")] + args, env=env, timeout=timeout)
     return r
 
 def _setup_detached_shim(base_dir: Path) -> tuple[Path, Path]:
@@ -192,7 +201,8 @@ def boot_gateway(home, khome, log_name, extra_env=None):
         env.update(extra_env)
     logf = home / log_name
     fh = open(logf, "ab")
-    p = subprocess.Popen([sys.executable, str(TIP / "hermes"), "gateway", "run", "--force", "-v"],
+    _py = "/tmp/hermes-venv/bin/python" if Path("/tmp/hermes-venv/bin/python").exists() else sys.executable
+    p = subprocess.Popen([_py, str(TIP / "hermes"), "gateway", "run", "--force", "-v"],
                          stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, env=env,
                          start_new_session=True)
     _PROCS.append(p)
@@ -240,12 +250,22 @@ def inode(p: Path):
     except Exception:
         return None
 
-def post_stop(home: Path):
+def post_stop(home: Path, retry_s: float = 2.0):
     """Durable terminal gateway state after a real stop: pid file removed,
     state file durable-read, lock flock-free — read directly from disk."""
+    if retry_s > 0:
+        time.sleep(min(retry_s, 2.0))
     import fcntl
     pidf = home / "gateway.pid"
     gone = not pidf.exists()
+    if not gone:
+        try:
+            _j = json.loads(pidf.read_text() or "{}")
+            _pid = _j.get("pid")
+            if _pid and proc_state(int(_pid)) is None:
+                gone = True
+        except Exception:
+            pass
     st = None
     p = home / "gateway_state.json"
     if p.exists():
@@ -473,7 +493,7 @@ def main():
 
     # ---------- 4. SITE mid-turn-owning: REAL SIGTERM stop ----------
     t_stop = time.monotonic()
-    gw1.send_signal(signal.SIGTERM)
+    gw1.send_signal(_restart_sig(RESTART_PATH))
     time.sleep(0.4)
     ckill1 = _cgroup_kill(gw1.pid, DETACHED_SCOPE_DIR, extra_pids=[int(worker_pid), bg_pid])
     log(f"cgroup_kill owning: killed={ckill1['killed']} spared={ckill1['spared']} detached={ckill1['detached_pids']}")
@@ -535,7 +555,7 @@ def main():
 
     # ---------- 6. SITE mid-turn-successor: stop successor while STILL mid-turn ----------
     t_stop = time.monotonic()
-    gw2.send_signal(signal.SIGTERM)
+    gw2.send_signal(_restart_sig(RESTART_PATH))
     time.sleep(0.4)
     ckill2 = _cgroup_kill(gw2.pid, DETACHED_SCOPE_DIR, extra_pids=[int(worker_pid), bg_pid])
     log(f"cgroup_kill successor: killed={ckill2['killed']} spared={ckill2['spared']}")
@@ -583,7 +603,7 @@ def main():
 
     # ---------- 8. SITE idle: stop the idle completer gateway ----------
     t_stop = time.monotonic()
-    gw3.send_signal(signal.SIGTERM)
+    gw3.send_signal(_restart_sig(RESTART_PATH))
     time.sleep(0.4)
     ckill3 = _cgroup_kill(gw3.pid, DETACHED_SCOPE_DIR)
     log(f"cgroup_kill completer: killed={ckill3['killed']} spared={ckill3['spared']}")
@@ -605,7 +625,7 @@ def main():
         abort("idle-calib gateway never booted: " + tail(glog4)[-400:])
     time.sleep(3)
     t_stop = time.monotonic()
-    gw4.send_signal(signal.SIGTERM)
+    gw4.send_signal(_restart_sig(RESTART_PATH))
     time.sleep(0.4)
     ckill4 = _cgroup_kill(gw4.pid, DETACHED_SCOPE_DIR)
     log(f"cgroup_kill idle-calib: killed={ckill4['killed']} spared={ckill4['spared']}")
@@ -692,7 +712,7 @@ def main():
         "clauses": clauses, "walls": walls,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }, indent=2))
-    log(f"RECEIPTS emitted at {RECEIPTS}")
+    log(f"RECEIPTS emitted at {RECEIPTS} path={RESTART_PATH} sig={_restart_label(RESTART_PATH)}")
     return 0
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Wrapper: host-side arg parsing, delegates to docker exec
-REPO="" REF="" SCENARIO="all" EXPECT="bug" OUT=""
+REPO=""; REF=""; SCENARIO="all"; EXPECT="bug"; OUT=""
 while [ $# -gt 0 ]; do case "$1" in
   --ref) REF="$2"; shift 2;;
   --repo) REPO="$2"; shift 2;;
@@ -14,8 +13,12 @@ esac; done
 OUT="${OUT:-/tmp/repro-$$}"
 mkdir -p "$OUT"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# Run inside twin
-docker exec hermes-estate-twin bash /opt/twin/hermes-estate/ci/hermes-estate-twin/repro/anthropic-pool-bound/inner-run.sh "$REF" "$REPO" "$SCENARIO" "$EXPECT" 2>&1 | tee "$OUT/run.log"
-# inner-run prints exit code in footer; we propagate
-rc=$(grep -oP 'HARNESS_EXIT:\s*\K\d+' "$OUT/run.log" || echo 1)
+# Copy harness into container so inner-run is available regardless of twin-root sync
+HARNESS_TMP="/tmp/repro-harness-$$"
+docker exec hermes-estate-twin bash -c "mkdir -p $HARNESS_TMP" 2>&1 >/dev/null
+for f in driver.py inner-run.sh make_certs.py mock_anthropic.py mock_fallback.py sitecustomize.py; do
+  docker cp -q "$SCRIPT_DIR/$f" "hermes-estate-twin:$HARNESS_TMP/$f" 2>&1 || docker cp "$SCRIPT_DIR/$f" "hermes-estate-twin:$HARNESS_TMP/$f"
+done
+docker exec hermes-estate-twin bash "$HARNESS_TMP/inner-run.sh" "$REF" "$REPO" "$SCENARIO" "$EXPECT" "$HARNESS_TMP" 2>&1 | tee "$OUT/run.log"
+rc=$(grep -oP 'HARNESS_EXIT:\s*\K\d+' "$OUT/run.log" | tail -1 || echo 1)
 exit "$rc"

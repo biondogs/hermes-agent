@@ -29,7 +29,7 @@ else:
     print('twin_sync_stamp: STALE (no stamp file - interim install drift per t_1c02e249)')
 " 2>&1
 # import run_agent origin resolving into clone (if we have isolated clone, else twin's)
-echo "import run_agent origin: $(/usr/bin/python3 -c 'import importlib.util; s=importlib.util.find_spec(\"run_agent\"); print(s.origin if s else \"not-found\")' 2>&1)"
+echo "import run_agent origin: $(/usr/bin/python3 -c 'import importlib.util; s=importlib.util.find_spec("run_agent"); print(s.origin if s else "not-found")' 2>&1)"
 echo "harness_sha256:"
 for f in "$HARNESS_DIR"/*; do [ -f "$f" ] && echo " $(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")"; done
 # SSL_CERT_FILE proof: check if httpx respects SSL_CERT_FILE

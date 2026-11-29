@@ -48,7 +48,8 @@ def test_worker_stop_hard_cancels_the_agent_before_and_after_construction(tmp_pa
         def close(self): pass
 
     class Latched:  # a Stop that arrived while the agent was being constructed
-        def __init__(self, *args):
+        def __init__(self, *args, scope=None, **kwargs):
+            assert scope is not None, "WorkerControls must receive scope from managed_worker"
             self.stopped, self.finish = threading.Event(), threading.Event()
             self.stopped.set()
             self.finish.set()

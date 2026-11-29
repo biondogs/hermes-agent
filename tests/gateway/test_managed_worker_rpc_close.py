@@ -35,7 +35,8 @@ def _execute(tmp_path, monkeypatch, events, *, start_error=None, close_error=Non
         def close(self): events.append('store.close')
 
     class Controls:
-        def __init__(self, *args):
+        def __init__(self, *args, scope=None, **kwargs):
+            assert scope is not None, "WorkerControls must receive scope from managed_worker"
             self.stopped, self.finish = threading.Event(), threading.Event()
             self.finish.set()
         def approval(self, data): pass

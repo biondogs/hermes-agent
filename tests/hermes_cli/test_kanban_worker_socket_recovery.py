@@ -54,7 +54,9 @@ class _Owner:
         owner = self
 
         @asynccontextmanager
-        async def _connect():
+        async def _connect(*args, **kwargs):
+            if 'ensure' in kwargs:
+                assert kwargs['ensure'] is False, f"reconnect path must pass ensure=False, got {kwargs['ensure']}"
             owner.dials += 1
             owner._step(owner.connects, owner.after)
 

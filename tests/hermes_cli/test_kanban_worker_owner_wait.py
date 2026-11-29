@@ -16,7 +16,9 @@ from hermes_cli import gateway_client, kanban_worker_client
 
 def _owner(states, submitted):
     @asynccontextmanager
-    async def connect():
+    async def connect(*args, **kwargs):
+        if 'ensure' in kwargs:
+            assert kwargs['ensure'] is False, f"reconnect path must pass ensure=False, got {kwargs['ensure']}"
         state = states.pop(0) if states else None
         if state:
             # The exact refusal connect_gateway raises for a draining/starting owner.
@@ -74,7 +76,9 @@ def _refusing_owner(refusals, submitted, reason="runtime_draining"):
     """Connect succeeds, but ``kanban.run`` answers ``reason`` for the first ``refusals``
     attempts; afterwards a healthy owner accepts the claim."""
     @asynccontextmanager
-    async def connect():
+    async def connect(*args, **kwargs):
+        if 'ensure' in kwargs:
+            assert kwargs['ensure'] is False, f"reconnect path must pass ensure=False, got {kwargs['ensure']}"
         class _Client:
             events = asyncio.Queue()
 

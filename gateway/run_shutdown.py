@@ -2254,7 +2254,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 try:
                     loop = asyncio.get_running_loop()
                     with suppress(Exception):
-                        loop.shutdown_default_executor = lambda: __import__('asyncio').sleep(0)  # no-op for idle
+                        loop.shutdown_default_executor = lambda *_, **__: __import__('asyncio').sleep(0)  # no-op for idle
                 except Exception:
                     pass
                 logger.info("Shutdown phase: persist/default_executor skipped (idle) at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)

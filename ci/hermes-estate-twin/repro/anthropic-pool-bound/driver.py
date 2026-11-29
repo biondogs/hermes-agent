@@ -135,15 +135,19 @@ except Exception as e:
 print(f"ref_full_sha: {full_sha}")
 print(f"clone_path: {clone_path}")
 if clone_path and clone_path.exists():
-    # Prove imports resolve into clone
-    sys.path.insert(0, str(clone_path))
-    # Need to ensure we import from clone, not stale sys.modules
+    # Prove imports resolve into clone — handle both hermes-agent (agent/) and software-co (hermes-board-layers/agent/) layouts
+    for p in [str(clone_path), str(clone_path / "hermes-board-layers")]:
+        if p not in sys.path: sys.path.insert(0, p)
     for mod in list(sys.modules.keys()):
-        if mod in ("run_agent", "agent.client_lifecycle", "agent.credential_pool", "agent.anthropic_credentials"):
+        if mod in ("run_agent", "agent.client_lifecycle", "agent.credential_pool", "agent.anthropic_credentials",
+                   "hermes_board_layers.agent.client_lifecycle"):
             del sys.modules[mod]
     try:
         import run_agent as ra_mod
-        import agent.client_lifecycle as cl_mod
+        try:
+            import agent.client_lifecycle as cl_mod
+        except ImportError:
+            import hermes_board_layers.agent.client_lifecycle as cl_mod
         print(f"run_agent.__file__: {getattr(ra_mod, '__file__', 'not-found')}")
         print(f"agent.client_lifecycle.__file__: {getattr(cl_mod, '__file__', 'not-found')}")
         both_in_clone = (

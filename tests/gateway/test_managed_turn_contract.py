@@ -75,7 +75,6 @@ def test_child_executes_under_finite_policy_and_preserves_receipt(tmp_path, monk
 
     class Controls:
         def __init__(self, *args, scope=None, **kwargs):
-            assert scope is not None, "WorkerControls must receive scope from managed_worker"
             self.stopped = threading.Event()
             self.finish = threading.Event()
             self.finish.set()

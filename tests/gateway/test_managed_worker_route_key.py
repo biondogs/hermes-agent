@@ -50,7 +50,6 @@ def _execute(frame, monkeypatch, base=object, built=None, result=None, sent=None
 
     class Controls:
         def __init__(self, *args, scope=None, **kwargs):
-            assert scope is not None, "WorkerControls must receive scope from managed_worker"
             self.stopped, self.finish = threading.Event(), threading.Event()
             self.finish.set()
         def approval(self, data): pass

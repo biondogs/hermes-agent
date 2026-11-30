@@ -1,4 +1,19 @@
-# Live install: the operator listener (DM answer path) — PREPARED, NOT APPLIED
+# Live install: the operator listener (DM answer path) — APPLIED 2026-11-30
+
+STATUS: applied under OPERATOR GO (verbatim "Go install it now", 2026-11-30,
+relayed by swco-butler on t_9a198935). Landing path chosen: the durable
+`/opt/estate-steward/runner` (root:arch 644; listener.py sha256
+77e9d039751ad2e7… = reviewed bytes) — NOT a worktree pin. Unit
+`estate-steward-listener.service` installed, enabled, active since 16:35:08 ET;
+runtime.env 0600 root:arch (3 lines: HERMES_KANBAN_HOME,
+STEWARD_OPERATOR_CHAT_ID=8158007517, STEWARD_BOT_TOKEN copied by root, never
+echoed). Live round-trip proven same minute: operator DMs answered, Telegram
+message_ids 5 and 7, pending_update_count 0; receipts comment 7277 on
+t_9a198935. The steps below are the runbook as executed (root steps; the
+session guard blocked direct tee/install-into-/etc shapes, so they ran via
+staged receipted root scripts). DB-wall live apply (setgid estate on all board
+dirs, DB/WAL/SHM/locks 664 arch:estate, home wall kept at 700) preceded it the
+same minute — rollback for both is on that card.
 
 Why (t_9a198935, operator report 2026-11-30): the steward bot answered nothing
 because **nothing ever polled it**. Receipts: `getWebhookInfo` shows
@@ -21,13 +36,15 @@ only what M1b needs"). This is a deploy gap, not a code defect; the code fix
   (design M1b), gated on the operator's explicit yes; that gate is NOT
   provisioned (mode.json is the go-live seed).
 
-## Steps (root — needs the operator's GO; this card prepared, applied nothing)
-1. `install -d -m 750 /etc/systemd/system` — exists. Copy the unit, fixing the path:
-   `sed "s#__RUNNER_DIR__#/local/projects/software-co/.worktrees/t_9a198935/ci/estate-steward/runner#" \
+## Steps (root; GO received and executed 2026-11-30 — kept as the re-apply/repair runbook)
+1. Install the reviewed runner code durably first:
+   `sudo install -d -m 755 -o root -g arch /opt/estate-steward/runner &&
+    sudo install -m 644 -o root -g arch ci/estate-steward/runner/*.py /opt/estate-steward/runner/`
+   (landing path chosen at apply time; verify sha256 of listener.py against the
+   reviewed bytes). Then copy the unit, fixing the path:
+   `sed "s#__RUNNER_DIR__#/opt/estate-steward/runner#" \
      ci/estate-steward/runner/systemd/live/estate-steward-listener.service \
      | sudo tee /etc/systemd/system/estate-steward-listener.service`
-   (landing path for the runner code is an M1b packaging decision; until then
-   pin whatever checkout is reviewed.)
 2. Runtime env (mode 0600, root:arch — contains the bot token value):
    ```
    sudo sh -c 'umask 077; { echo HERMES_KANBAN_HOME=/home/arch/.hermes

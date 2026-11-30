@@ -50,10 +50,18 @@ git -C "$repo" archive fa7f8169c75559dbcc3b1ed389f369e264835b5c ci/estate-stewar
   | tar -x -C "$stage/parts"
 
 set +e
-# throwaway container on the twin's INTERNAL network (internal=true: no egress,
-# no published ports — same isolation the standing twin container uses)
+# Throwaway container on the twin's INTERNAL network (internal=true: no egress,
+# no published ports). Same host binds as the standing twin container (the twin
+# shape lives in host-mounted dirs, not in the image): hermes-agent and
+# hermes-home read-only — this rehearsal writes only under /tmp/lsp and
+# /tmp/qa-lsp inside the container.
+twin_root=/local/projects/software-co/ci/hermes-estate-twin/twin-root
 docker run --rm --name "lsp-rehearse-$$" --network hermes-estate-twin-internal --entrypoint bash \
-  -e IMG_ID="$img_id" -v "$stage:/in:ro" "$img" -eu -c '
+  -e IMG_ID="$img_id" ${LSP_SMOKE:+-e LSP_SMOKE=1} \
+  -v "$stage:/in:ro" \
+  -v "$twin_root/hermes-agent:/opt/twin/hermes-agent:ro" \
+  -v "$twin_root/hermes-home:/opt/twin/hermes-home:ro" \
+  "$img" -eu -c '
     echo "image-id=$IMG_ID"
     # ---- accounts (install_twin.sh step 1, idempotent)
     getent group estate >/dev/null || groupadd estate
@@ -82,21 +90,22 @@ docker run --rm --name "lsp-rehearse-$$" --network hermes-estate-twin-internal -
     install -d -m 1777 /opt/spike/logs
     su - hermes-steward -c "site=\$(python3 -c \"import site; print(site.getusersitepackages())\"); mkdir -p \"\$site\"; for n in hindsight_client hindsight_client_api; do cp -r /in/parts/ci/estate-steward/profile/twin/pylib/\$n \"\$site/\$n\"; done; echo stub-client: \$site"
 
-    # ---- package + harness staging
-    mkdir -p /opt/lsp/src/qa/assembly /opt/lsp/pkg /tmp/lsp/installed /tmp/lsp \
-             /opt/qa-asm/src/runner/tests/twin
+    # ---- package + harness staging (QA assembly layout: SRC=/opt/qa-asm/src)
+    mkdir -p /opt/qa-asm/src/qa/assembly /opt/qa-asm/src/twin-tools /opt/lsp/pkg \
+             /tmp/lsp/installed /tmp/lsp /opt/qa-asm/src/runner/tests/twin
     cp -r /in/pkg/. /opt/lsp/pkg/
-    cp -r /in/qa/assembly/. /opt/lsp/src/qa/assembly/
+    cp -r /in/qa/assembly/. /opt/qa-asm/src/qa/assembly/
+    cp /in/qa/assembly/fake_telegram.py /opt/qa-asm/src/twin-tools/fake_telegram.py
     cp /in/fixture/steps_mock.py /opt/qa-asm/src/runner/tests/twin/steps_mock.py
     cp /in/fixture/gateway-deadman.live.py /opt/lsp/pkg/tests/fixtures/gateway-deadman.live.py
     cp /in/fixture/listener.py /tmp/lsp/installed/listener.py
     rm -f /opt/lsp/pkg/tests/fixtures/.keep
     python3 -m py_compile /opt/lsp/pkg/tests/fixtures/gateway-deadman.live.py \
-      /tmp/lsp/installed/listener.py /opt/lsp/src/qa/assembly/rehearse_runbook.py \
+      /tmp/lsp/installed/listener.py /opt/qa-asm/src/qa/assembly/rehearse_runbook.py \
       /opt/lsp/pkg/stage/mode/steward-mode-write.py
     cd /tmp/lsp
-    python3 /opt/lsp/src/qa/assembly/killdaemons.py || true
-    python3 /opt/lsp/src/qa/assembly/rehearse_runbook.py
+    python3 /opt/qa-asm/src/qa/assembly/killdaemons.py || true
+    python3 /opt/qa-asm/src/qa/assembly/rehearse_runbook.py
   ' 2>&1 | tee /tmp/lsp-run.log
 rc=${PIPESTATUS[0]}
 set -e

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Rehearse INSTALL-LIVE-SHADOW end to end INSIDE the estate twin (card
 t_e9fd0702). Run as root in hermes-estate-twin (run_twin_tests.sh stages the
-tree at /opt/lsp/src and the package at /opt/lsp/pkg first):
+tree at /opt/qa-asm/src and the package at /opt/lsp/pkg first):
 
-    python3 /opt/lsp/src/qa/assembly/rehearse_runbook.py
+    python3 /opt/qa-asm/src/qa/assembly/rehearse_runbook.py
 
 Legs (each prints a RESULT line):
   R1 the runbook from a seed-state estate: pre-checks, staged install to
@@ -37,11 +37,11 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, "/opt/lsp/src/qa/assembly")
+sys.path.insert(0, "/opt/qa-asm/src/qa/assembly")
 from asm_lib import *   # noqa: F401,F403  (Rig, say, record, spawn, utc, jl, read_lines, PY, RESULTS...)
 
 PKG = "/opt/lsp/pkg"                       # ci/estate-steward/live-shadow (byte copy)
-SRC = "/opt/lsp/src"
+SRC = "/opt/qa-asm/src"                    # asm_lib's default staging root
 # Same env the QA assembly passes into the twin container's build (`-e
 # XDG_CACHE_HOME=/tmp/qa-xdg-cache -e XDG_CONFIG_HOME=/tmp/qa-xdg-config -e
 # XDG_DATA_HOME=/tmp/qa-xdg-data -e PYTHONPATH=/opt/twin/hermes-agent`): it
@@ -406,7 +406,41 @@ def r4_rollback():
               sha(SCRIPTS + "/gateway-deadman.py")[:8]))
 
 
+def main_smoke():
+    """LSP_SMOKE=1: prep + build + install + mode write + ONE blocked card through a
+    manual tick (no 20-min idle wait, no ctl leg) then rollback. Plumbing check."""
+    say("live-shadow SMOKE; %s" % image_receipt())
+    global STEPS
+    try:
+        r1_install_and_mode_write()
+        blocked = R.plant("software-co", "LSP smoke blocked card")
+        R.kanban("block", blocked, "passing fault: worker crashed", "--kind", "transient", board="software-co")
+        STEPS = [{"tool": "steward_card_unstick", "args": {"board": "software-co", "card": blocked,
+                                                           "method": "unblock", "reason": "worker crashed, passing fault",
+                                                           "evidence": "block kind transient"}}]
+        sh([PY, OPT + "/collector/collector.py", "--only", "new-block"], user="hermes",
+           env=dict(R.henv(), STEWARD_COLLECTOR_CONFIG=OPT + "/collector/collector.json",
+                    STEWARD_KANBAN_CMD=PY + " -m hermes_cli.main", PYTHONPATH="/opt/twin/hermes-agent"))
+        r = sh([PY, "-B", OPT + "/runner/launcher.py", "tick"], user="hermes-steward",
+               env=dict(R.launcher_env(steps_prompt(STEPS)), PYTHONPATH="/opt/twin/hermes-agent"), timeout=900)
+        sh_lines = shadow(R)
+        record("SMOKE blocked card produced a shadow line via manual tick",
+               r.returncode == 0 and any(blocked in json.dumps(x) for x in sh_lines)
+               and not os.path.exists(R.out + "/receipts.jsonl"),
+               "tick rc=%s shadow=%d receipts-exists=%s last=%s"
+               % (r.returncode, len(sh_lines), os.path.exists(R.out + "/receipts.jsonl"),
+                  json.dumps(sh_lines[-1])[:220] if sh_lines else None))
+    finally:
+        r4_rollback()
+        R.stop_all()
+    fails = [x for x in RESULTS if x["result"] != "PASS"]
+    print("SUMMARY %d RESULT lines, %d failed" % (len(RESULTS), len(fails)))
+    sys.exit(1 if fails else 0)
+
+
 def main():
+    if os.environ.get("LSP_SMOKE"):
+        return main_smoke()
     say("live-shadow runbook rehearsal; %s" % image_receipt())
     try:
         r1_install_and_mode_write()

@@ -1,0 +1,15 @@
+{
+ "check_timeout_s": 20,
+ "check_timeouts": {"drift": 45, "veto-release": 45},
+ "check_every_min": {"drift": 15, "watchlist": 15, "scorecard": 5},
+ "cron_dbs": ["{home}/cron/executions.db", "{home}/profiles/*/cron/executions.db"],
+ "hjobs_dir": "{home}/hjobs",
+ "gateway_heartbeat": "{home}/state/gateway.heartbeat",
+ "watchlist_file": "{home}/../hermes-estate/docs/TECH-WATCHLIST.md",
+ "drift_sources": [
+  {"name": "canon-check", "argv": ["python3", "{home}/scripts/canon-check.py"], "timeout_s": 40}
+ ],
+ "guard_logs": ["out/guard.jsonl", "out/guard-log.jsonl", "control/guard.jsonl"],
+ "kanban_cmd": ["hermes"],
+ "sender_cmd": []
+}

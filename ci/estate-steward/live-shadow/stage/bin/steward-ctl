@@ -1,0 +1,12 @@
+#!/bin/sh
+# steward-ctl for the operator (root-owned, installed at /usr/local/bin/steward-ctl
+# by INSTALL-LIVE-SHADOW.md). Works over plain SSH with Telegram down: one word
+# pauses or resumes the steward without touching the bot (design §3.6 "Without
+# Telegram"). NOT a bare symlink: it supplies the estate home so the command
+# works in a login shell that has no Hermes environment.
+# The real program is the reviewed one at /opt/estate-steward/runner/steward-ctl
+# (estate-steward/db-wall-t_9a198935 @ 553ff7a5f9; the runner_common.py next to
+# it holds the mode lock).
+: "${HERMES_KANBAN_HOME:=/home/arch/.hermes}"
+export HERMES_KANBAN_HOME
+exec /usr/bin/python3 /opt/estate-steward/runner/steward-ctl "$@"

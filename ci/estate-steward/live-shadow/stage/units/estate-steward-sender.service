@@ -1,0 +1,18 @@
+[Unit]
+# Live shadow run (t_e9fd0702): the sole bot path. Runs as the ESTATE account
+# (arch): it writes control/sender.jsonl and reads the bot token from the
+# root-owned runtime.env that systemd reads before dropping privileges — the
+# token value is never in this package (card: env files hold references only).
+Description=estate steward sender sweep (live)
+Documentation=file:///opt/estate-steward/live-shadow/INSTALL-LIVE-SHADOW.md
+
+[Service]
+Type=oneshot
+User=arch
+UMask=0002
+EnvironmentFile=/etc/estate-steward/live.env
+# already on the live host from the listener install (root:arch 0600):
+# HERMES_KANBAN_HOME, STEWARD_OPERATOR_CHAT_ID, STEWARD_BOT_TOKEN.
+EnvironmentFile=/home/arch/.hermes/steward/runtime.env
+TimeoutStartSec=120
+ExecStart=/usr/bin/python3 /opt/estate-steward/runner/sender.py sweep

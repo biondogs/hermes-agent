@@ -1,0 +1,14 @@
+{
+ "_comment": "Live wiring of the outside check (installed beside gateway-deadman.py as outside-check.json; the added part reads it, the gateway part ignores it). Source: estate-steward/outside-check @ 8abc1f1c8f outside-check.json.example with the live paths filled in (card t_e9fd0702). No secrets; the direct-mode commands run as the crontab's account (arch) and the script passes HERMES_KANBAN_HOME itself.",
+ "estate_home": "/home/arch/.hermes",
+ "collector_silent_s": 300,
+ "run_slot_s": 1200,
+ "missed_runs": 2,
+ "watch_s": 290,
+ "poll_s": 20,
+ "direct_on_cmd": ["/usr/bin/python3", "/opt/estate-steward/collector/collector.py", "direct-mode", "on", "--reason", "{reason}"],
+ "direct_off_cmd": ["/usr/bin/python3", "/opt/estate-steward/collector/collector.py", "direct-mode", "off", "--reason", "{reason}"],
+ "direct_cmd_timeout_s": 30,
+ "direct_retry_s": 300,
+ "events_tail_bytes": 1048576
+}

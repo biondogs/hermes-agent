@@ -1,0 +1,18 @@
+[Unit]
+# Live shadow run (t_e9fd0702): the collector is a control/ writer (events,
+# heartbeats, demotions, scorecard inputs), so it runs as the ESTATE account —
+# the same split the listener install used (its unit says it: control/ is not
+# writable by the steward account by the OS wall).
+Description=estate steward collector (live)
+Documentation=file:///opt/estate-steward/live-shadow/INSTALL-LIVE-SHADOW.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=arch
+UMask=0002
+EnvironmentFile=/etc/estate-steward/live.env
+# one run must not pile up on the next minute (collector twin unit, same cap)
+TimeoutStartSec=55
+ExecStart=/usr/bin/python3 /opt/estate-steward/collector/collector.py --quiet

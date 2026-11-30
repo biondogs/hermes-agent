@@ -1,0 +1,15 @@
+[Unit]
+# Live shadow run (t_e9fd0702): queues the day's digest as one notify item for
+# the sender; the shadow banner and the would-have-done list come from
+# out/shadow.jsonl (the ADR-0023 evidence stream). Estate account: it reads
+# out/ and control/ (owner) and only queues under out/notify.
+Description=estate steward daily digest (live; queues one notice for the sender)
+Documentation=file:///opt/estate-steward/live-shadow/INSTALL-LIVE-SHADOW.md
+
+[Service]
+Type=oneshot
+User=arch
+UMask=0002
+EnvironmentFile=/etc/estate-steward/live.env
+TimeoutStartSec=120
+ExecStart=/usr/bin/python3 /opt/estate-steward/digest/digest.py daily

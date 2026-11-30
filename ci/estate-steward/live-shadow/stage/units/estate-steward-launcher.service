@@ -1,0 +1,20 @@
+[Unit]
+# Live shadow run (t_e9fd0702, ADR-0023): starts one steward run at a time and
+# stops it at 15 minutes — the kill is the launcher's own, this unit only beats
+# the minute drum. Runs as the STEWARD account: it must own the daemon it stops
+# (runner review point O3). heartbeat-steward and the run records are its only
+# writes outside its own home.
+Description=estate steward launcher tick (live)
+Documentation=file:///opt/estate-steward/live-shadow/INSTALL-LIVE-SHADOW.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hermes-steward
+# DB wall law t_9a198935: every steward-adjacent opener keeps group-write on
+# files it may create next to a board DB.
+UMask=0002
+EnvironmentFile=/etc/estate-steward/live.env
+TimeoutStartSec=1200
+ExecStart=/usr/bin/python3 /opt/estate-steward/runner/launcher.py tick

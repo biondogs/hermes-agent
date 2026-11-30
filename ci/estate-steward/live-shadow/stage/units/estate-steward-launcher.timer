@@ -1,0 +1,12 @@
+[Unit]
+# Every minute (t_e9fd0702). The 15-minute run stop is the launcher's own job,
+# not a timer property (card: "every minute, 15-min kill is the launcher's").
+Description=estate steward launcher tick, every minute (live)
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

@@ -133,6 +133,11 @@ recovers on the second refresh, inside the cap. Do not add it pre-emptively.
 - Carry cost: one more LOCAL HOTFIX touching `agent/client_lifecycle.py` and `agent/credential_pool.py`,
   both hot upstream files, so expect rebase friction on updates. Retire it the moment #150990 (or a
   successor fixing #118379) lands on `origin/main`. Add a watch per the carry ledger.
+- Behaviour change: when another process (for example a butler) rotates the bound row, the next
+  request from the bound session costs one 401 round-trip before the in-lock re-sync adopts the new
+  pair. BASE read the rotation from disk and paid nothing. This recovers inside
+  `_MAX_AUTH_REFRESH_ATTEMPTS`, with no POST and no fallback (twin S2 at TIP). Accepted as upstream
+  behaviour.
 - Behaviour change: a pool-bound session no longer silently follows a fresh `ANTHROPIC_TOKEN` env
   var or a re-login in Claude Code unless that login is the bound row. This is intended upstream
   behaviour.
@@ -165,6 +170,46 @@ the model and its token expires on a mock Anthropic server; the session is bound
 row. At the estate base, the bench lift must produce 401 → 3 refreshes → "Fallback activated"; at the
 carry tip, the bound row stays on the wire and there is no fallback. A truly dead login (refresh
 rejected) must still fall back at the carry tip.
+
+### Scenario roles (amendment, 2026-11-29, card t_50264ec0)
+
+The twin harness (`ci/hermes-estate-twin/repro/anthropic-pool-bound/`, branch
+`repro/t_031f5689-anthropic-pool-bound`) runs three scenarios. Each one has one role, and only S1 is
+a discriminator.
+
+| Scenario | Role | Must hold at BASE `a8b44b8dd6` | Must hold at TIP `242d322dba` |
+|---|---|---|---|
+| S1 bench-lift | **Discriminator** (the incident) | `bug` (and `--expect fixed` exits 1) | `fixed` (and `--expect bug` exits 1) |
+| S2 peer rotation | **Non-regression control** | nothing; `fixed` is the expected baseline | `fixed` |
+| S3 dead login | **Positive control** (fallback still fires) | not required | `fixed` (fallback fired from A) |
+
+**Why S2 cannot discriminate.** In S2, R0 is benched so that A binds R1. Process B then rotates R1 and
+the mock revokes R1-g0. At BASE the pre-request hook is the global resolver. It reads auth.json
+before every request and returns the first available row. With R0 benched, that row is R1, which is
+also the bound row, so BASE sends B's new token straight away with no 401. The BASE defect needs
+the resolver's first row to differ from the bound row, which is S1's shape. Any scenario that
+tests only peer rotation on the row the resolver would pick passes at BASE for the same reason.
+Wire records from the v3.1 harness at `ce32ec6e04`:
+
+```
+BASE  A R1-g0 200 | B token R1 200 → R1-g1 | A R1-g1 200                (0×401)
+TIP   A R1-g0 200 | B token R1 200 → R1-g1 | A R1-g0 401 | A R1-g1 200  (1×401, no A token POST)
+```
+
+**Why S2 still gates at TIP.** The carry changes how a peer's rotation is adopted. Before, it was
+read from disk on every request. Now the bound in-memory entry goes out, because
+`try_refresh_matching(force=False)` does not re-read a non-`claude_code` row from disk. The 401
+recovery's in-lock re-sync then adopts the peer's pair without a POST. That is a new code path for an
+old behaviour, so S2 at TIP is the regression guard. It is also the trigger for the conditional
+hardening above, which is not triggered: TIP S2 shows no fallback. TIP S2 passes on the harness rule
+at `ce32ec6e04` (valid B-gate, B-attributed token 200, winning 200 on B's minted label, at most one
+401, no fallback) with zero A-attributed `/v1/oauth/token` records for R1 after turn 2.
+
+**Rejected: make S2 discriminate.** A variant "S2W" would keep R0 live with a fresh token after a
+bench lift while B rotates R1. BASE would then send R0 (wrong account, 200) and TIP would adopt
+R1-g1. It would discriminate, but only through the wire-follows-binding property that S1's fixed
+rule already checks (every post-lift message on an R1 label). It adds no fix evidence for peer
+rotation itself. Revisit if S1 is ever retired or changed so that it no longer checks the wire label.
 
 ## Revisit when
 

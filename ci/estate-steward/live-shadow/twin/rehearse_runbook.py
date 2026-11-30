@@ -42,6 +42,17 @@ from asm_lib import *   # noqa: F401,F403  (Rig, say, record, spawn, utc, jl, re
 
 PKG = "/opt/lsp/pkg"                       # ci/estate-steward/live-shadow (byte copy)
 SRC = "/opt/lsp/src"
+# Same env the QA assembly passes into the twin container's build (`-e
+# XDG_CACHE_HOME=/tmp/qa-xdg-cache -e XDG_CONFIG_HOME=/tmp/qa-xdg-config -e
+# XDG_DATA_HOME=/tmp/qa-xdg-data -e PYTHONPATH=/opt/twin/hermes-agent`): it
+# keeps the plugin build inside the container's /tmp layout. The twin has no
+# PID 1 and no user systemd daemon, so the rig keeps its tickers instead of
+# real daemons; XDG_RUNTIME_DIR is set to the container's real runtime dir.
+os.environ.setdefault("XDG_CACHE_HOME", "/tmp/qa-xdg-cache")
+os.environ.setdefault("XDG_CONFIG_HOME", "/tmp/qa-xdg-config")
+os.environ.setdefault("XDG_DATA_HOME", "/tmp/qa-xdg-data")
+os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/0")
+os.environ.setdefault("PYTHONPATH", "/opt/twin/hermes-agent")
 ETC = "/tmp/lsp/etc-estate"
 UNITS = "/tmp/lsp/etc-systemd"
 SCRIPTS = "/tmp/lsp/scripts"

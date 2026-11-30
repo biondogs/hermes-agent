@@ -1,0 +1,21 @@
+[Unit]
+Description=estate-steward operator listener (reads the operator's Telegram DMs; runs as the PRIMARY user — it writes control/, which the steward account cannot touch by the OS wall)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arch
+# DB wall law t_9a198935: every steward-adjacent opener keeps group-write on
+# files it may create next to a board DB.
+UMask=0002
+# written at install time (mode 0600, root:arch): HERMES_KANBAN_HOME,
+# STEWARD_OPERATOR_CHAT_ID, STEWARD_BOT_TOKEN (value copied from the operator
+# secret file, never committed anywhere).
+EnvironmentFile=/home/arch/.hermes/steward/runtime.env
+ExecStart=/usr/bin/python3 __RUNNER_DIR__/listener.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

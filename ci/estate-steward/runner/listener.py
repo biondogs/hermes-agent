@@ -199,6 +199,17 @@ class Listener:
         if low == "steward" or low.startswith("steward "):
             return ("noted only: that is not a steward command, nothing was changed "
                     "(commands: %s)" % COMMANDS_HELP)
+        # Honest ack (t_9a198935): while the steward is propose-only/shadow there
+        # IS no acting run to "see it" — telling the operator "the next steward
+        # run will see it" implies work will happen. Say what actually happens.
+        try:
+            raw = rc.read_mode(self.paths)
+        except (OSError, ValueError):
+            raw = None
+        if raw and (raw.get("mode") != "active" or raw.get("shadow")):
+            return ("noted and saved: the steward is %s — it records this and "
+                    "changes nothing; acting needs the operator's yes."
+                    % rc.describe_mode(raw))
         return "noted: the next steward run will see it"
 
     def poll_once(self):

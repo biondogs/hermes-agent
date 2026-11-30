@@ -5,6 +5,7 @@ Wants=network-online.target
 After=network-online.target docker.service
 
 [Service]
+UMask=0002   # DB wall law t_9a198935: cross-user WAL must stay group-writable
 Type=oneshot
 # The twin is a container, so the operating-system timer that drives it lives in the
 # host's user instance and starts one collector run inside the container. Everything the

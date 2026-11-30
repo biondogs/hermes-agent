@@ -31,6 +31,12 @@ from steward_collector.checks import registry  # noqa: E402
 
 
 def main(argv=None):
+    # DB wall law (t_9a198935): the collector opens every board DB read-only,
+    # but a WAL-mode read still creates -wal/-shm owned by the OPENER; at
+    # umask 022 those files strand the board against the primary user
+    # (incident 2026-11-28 14:12). 002 + the setgid dirs (db-share-recipe.sh)
+    # keep every such file group-writable for the estate group.
+    os.umask(0o002)
     ap = argparse.ArgumentParser(description="estate-steward collector (no AI)")
     ap.add_argument("command", nargs="?", default="run", choices=["run", "list", "status", "direct-mode"])
     ap.add_argument("arg", nargs="?")

@@ -44,9 +44,28 @@ contract-v2 state-root ruling (t_b0a81554, comment 6595).
    install_twin.sh §3: strip group write everywhere EXCEPT the board
    databases (and re-strip after Hermes creates new 0600/0700 files — a
    re-run before first live sweep); group read on what the steward must read;
-   `.env`, `auth*.json` and `secrets/` lose group read; the estate top folder
-   is group-writable with the sticky bit; board changes keep going only
-   through the kanban command line (tool-set fact, not a permission).
+   `.env`, `auth*.json` and `secrets/` lose group read; board changes keep
+   going only through the kanban command line (tool-set fact, not a
+   permission). **DB-wall law (t_9a198935, incident 2026-11-28 14:12 ET —
+   replaces the old "top folder group-writable with the sticky bit"
+   wording):** every directory containing a board DB must be
+   `chgrp estate; chmod g+rwx,g+s,g-t` (SETGID into the shared group, never
+   sticky), existing `kanban.db`/`-wal`/`-shm` must be `chgrp estate;
+   chmod g+w`, and every process opening a board DB as the steward account
+   must run with umask 002 (the launcher and collector set it; the units
+   carry `UMask=0002`; a manual `hermes -z` as hermes-steward must
+   `umask 002` first). One steward read at umask 022 in a non-setgid dir
+   strands `-wal`/`-shm` owned `hermes-steward:hermes-steward 0644` and the
+   primary user loses that whole board (WAL mode requires every opener to
+   write those files) — this is exactly what froze dispatch for ~1.5 h.
+   Apply and verify with `ci/estate-steward/shared/db-share-recipe.sh
+   /home/arch/.hermes` (idempotent; `--check` for drift). The RED/GREEN
+   proof runs in the twin as part of `make test`
+   (`ci/hermes-estate-twin/tests/test_cross_user_dbwall.sh`); re-run it
+   whenever this step changes. **Un-wall precondition:** while the estate
+   home is walled from the steward (mode 700), no steward process may reach
+   a board DB; before widening it back for any activity that reads boards,
+   the recipe must be applied AND `--check` must pass first.
 4. **Steward home `/home/hermes-steward/.hermes` (a home of its own — NOT a
    profile under `/home/arch/.hermes/profiles/`; spike ruling).**
    - a. `config.yaml`, `hindsight/config.json`, `.env` from
@@ -82,6 +101,11 @@ contract-v2 state-root ruling (t_b0a81554, comment 6595).
    ` with `kanban.dispatch_in_gateway: false`, no chat platforms, no
    scheduled jobs (spike ruling; already in the rendered config). The
    launcher (M1a-3) owns the timer, the lock and the 15-minute kill.
+   A MANUAL run as hermes-steward must start with `umask 002` (DB-wall
+   law, step 3 / t_9a198935: the run's kanban tool opens the DEFAULT board
+   — `<HERMES_KANBAN_HOME>/kanban.db` — at the least; a board-less kanban
+   open resolves there, which is why the 2026-11-28 diagnostic run stranded
+   the MAIN board specifically).
 8. **Smoke (go-live card).** One probe `-z` run asking for a plain reply;
    then the failed-sender → propose-only check of M1a-3; then the first
    shadow sweep. Live-only checks from the design (real Telegram delivery,

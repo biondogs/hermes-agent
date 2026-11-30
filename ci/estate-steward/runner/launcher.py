@@ -1105,6 +1105,12 @@ class Launcher:
 
 
 def main(argv=None):
+    # DB wall law (t_9a198935): anything this launcher starts opens board DBs
+    # as the steward account. WAL-mode opens create -wal/-shm whose group and
+    # write bits come from the opener's umask; at 022 they strand the board
+    # from the primary user (incident 2026-11-28). The dirs are setgid via
+    # db-share-recipe.sh; 002 here supplies the group-write half.
+    os.umask(0o002)
     ap = argparse.ArgumentParser(prog="launcher",
                                  description="one steward run at a time, stopped at 15 minutes")
     sub = ap.add_subparsers(dest="cmd", required=True)

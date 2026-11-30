@@ -79,6 +79,11 @@ find "$H/kanban" -name "kanban.db*" ! -name "*.bak*" -exec chmod g+w {} +
 find "$H/kanban" -type d -exec chmod g+ws {} +
 chmod g+w,+t "$H"
 echo "share applied: $(stat -c "%U:%G %a" "$H")"'
+# converge with the live DB-wall law (t_9a198935): setgid+estate on every DB
+# dir, group-writable DB/WAL/SHM, sticky REMOVED from DB dirs; idempotent.
+# Runs in-container as the main account (it chgrps files that account owns),
+# fed over stdin so no path mapping is needed inside the twin.
+docker exec -i -u hermes $C bash -s -- "$E" estate < "$here/../shared/db-share-recipe.sh"
 
 # --- 4. contract v2 state folder split under the ESTATE home ------------------
 # out/ written by the steward: group estate, group-write, setgid.

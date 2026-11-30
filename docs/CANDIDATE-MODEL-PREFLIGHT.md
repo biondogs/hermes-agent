@@ -146,7 +146,7 @@ missing proof item: the verdict cannot be WORKS / READY / SWAP without it.
 | Shared skill `kanban-orchestrator`, `references/evaluation-trials.md` ("Model / quant trial cards") | the three checks, board-neutral, with a pointer to the board doc | main assistant and orchestrators writing model-trial cards on any board |
 | Shared skill `kanban-orchestrator`, `references/operator-targets.md` | pointer from the Inkling lesson to the checks | same |
 | Shared skill `serving-llms-vllm` (troubleshooting) | parser-registry + effort-flat symptom line | worker lanes serving a candidate |
-| `swco-butler` SOUL intake protocol | one intake-floor line naming the three checks | the butler's intake: **pending** operator approval on card t_62af1520 (a protected file, so it needs a live-session edit); until then card authors paste §3 by hand |
+| `swco-butler` SOUL intake protocol | one intake-floor line naming the three checks | the butler's intake: **live** since 2026-11-30 15:43 EST (operator go in live chat 15:42, applied by the main assistant on card t_62af1520; record card t_2a7eacee). SOUL sha256 `79365b4b…87be` → `c7a1b0fc…b39f`; rollback copy `~/.hermes/profiles/default/receipts/t_62af1520/SOUL.md.pre`. The butler has no file tools: it pastes the line's inline checks (a)–(c) into the card; the worker reads the full §3 block from this doc on `master` (`git -C /local/projects/software-co show master:docs/CANDIDATE-MODEL-PREFLIGHT.md` when the main checkout is not on `master`) |
 
 ## 6. Back-test on the Inkling line (why these three)
 

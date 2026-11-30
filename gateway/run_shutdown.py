@@ -2249,14 +2249,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             # S-13 profile: instrument each await so the wall gap is attributed
             _persist_t0 = time.monotonic()
             if _idle_stop:
-                # Idle: no agent work on default executor; skip blocking join (staged 0.4s timeout observed).
-                # The final os._exit() terminates the process; executor threads are daemon-safe there.
-                try:
-                    loop = asyncio.get_running_loop()
-                    with suppress(Exception):
-                        loop.shutdown_default_executor = lambda *_, **__: __import__('asyncio').sleep(0)  # no-op for idle
-                except Exception:
-                    pass
+                # Idle: no agent work on default executor; skip blocking join.
+                # Do NOT monkey-patch loop.shutdown_default_executor — later phases use
+                # asyncio.to_thread which checks _executor_shutdown_called and would fail.
                 logger.info("Shutdown phase: persist/default_executor skipped (idle) at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
             else:
                 try:

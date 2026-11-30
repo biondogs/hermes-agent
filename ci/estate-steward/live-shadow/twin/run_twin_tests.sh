@@ -35,6 +35,7 @@ stage="$(mktemp -d /tmp/lsp-stage-XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/qa/assembly" "$stage/fixture" "$stage/parts"
 cp -r "$pkg/." "$stage/pkg/"
+find "$stage/pkg" -name __pycache__ -type d -prune -exec rm -r {} + 2>/dev/null || true
 cp "$here"/rehearse_runbook.py "$here"/harness/{asm_lib.py,ticker.py,killdaemons.py,steps_mock_hold.py,fake_telegram.py} \
    "$stage/qa/assembly/"
 git -C "$repo" show 553ff7a5f9b0f9869bc31e0b30420b830a5181b2:ci/estate-steward/runner/tests/twin/steps_mock.py \

@@ -86,8 +86,11 @@ def sed_map(text, r):
 def install_tree(src_rel, dst, mode="644"):
     sh(["rm", "-rf", dst])
     sh(["mkdir", "-p", dst])
-    for root, _d, files in os.walk(os.path.join(PKG, src_rel)):
+    for root, dirs, files in os.walk(os.path.join(PKG, src_rel)):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
         for f in files:
+            if f.endswith(".pyc"):
+                continue
             p = os.path.join(root, f)
             rel = os.path.relpath(p, os.path.join(PKG, src_rel))
             d = os.path.join(dst, os.path.dirname(rel))
@@ -180,7 +183,7 @@ def r1_install_and_mode_write():
                 "runner/runner_common.py": "0a36fb286851f2933c89fc847c809f3ae45d13217b5bc8d99a2740b6ff4b53ea",
                 "runner/sender.py": "7bdd1023c1190ce4bb0a4610c9681c69768bc9720e9eca86160c5773d7d49cce"}
     bad = [k for k, v in live_sha.items() if sha(os.path.join(PKG, "stage", k)) != v]
-    p = sh(["sha256sum", "-c", "SHA256SUMS"], cwd=PKG)
+    p = sh(["sha256sum", "-c", "../SHA256SUMS"], cwd=os.path.join(PKG, "stage"))
     ok_p = not bad and p.returncode == 0
     probe = sh([PY, "-B", "-c",
                 "import os; os.umask(0o002); import sqlite3, json;"
@@ -393,7 +396,8 @@ def r4_rollback():
     exact = open(R.control + "/mode.json", "rb").read() == SEED_LINE.encode()
     for n in ("launcher", "collector", "sender"):     # the NEW units stop; the listener unit is never touched
         R.stop(n)
-    os.remove("/usr/local/bin/steward-ctl")
+    if os.path.exists("/usr/local/bin/steward-ctl"):
+        os.remove("/usr/local/bin/steward-ctl")
     shutil.copyfile(PKG + "/tests/fixtures/gateway-deadman.live.py", SCRIPTS + "/gateway-deadman.py")
     listener_alive_after = bool(procs_with("listener.py"))
     ctl_gone = subprocess.run(["steward-ctl", "status"], capture_output=True).returncode != 0

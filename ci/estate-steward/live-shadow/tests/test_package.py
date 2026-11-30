@@ -63,8 +63,11 @@ class TestStageBytes(unittest.TestCase):
                 h, _, name = line.partition("  ")
                 listed[name.strip().lstrip("*")] = h
         on_disk = set()
-        for root, _dirs, files in os.walk(STAGE):
+        for root, dirs, files in os.walk(STAGE):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
             for f in files:
+                if f.endswith(".pyc"):
+                    continue
                 p = os.path.join(root, f)
                 on_disk.add(os.path.relpath(p, STAGE))
         self.assertEqual(set(listed), on_disk, "SHA256SUMS must list exactly the stage files")

@@ -400,7 +400,10 @@ def r4_rollback():
         os.remove("/usr/local/bin/steward-ctl")
     shutil.copyfile(PKG + "/tests/fixtures/gateway-deadman.live.py", SCRIPTS + "/gateway-deadman.py")
     listener_alive_after = bool(procs_with("listener.py"))
-    ctl_gone = subprocess.run(["steward-ctl", "status"], capture_output=True).returncode != 0
+    try:
+        ctl_gone = subprocess.run(["steward-ctl", "status"], capture_output=True).returncode != 0
+    except FileNotFoundError:      # removed from PATH entirely — that IS gone
+        ctl_gone = True
     ok = (p.returncode == 0 and exact and ctl_gone and listener_alive and listener_alive_after
           and sha(SCRIPTS + "/gateway-deadman.py") == DEADMAN_BASE_SHA)
     record("R4 rollback: seed bytes exact, new units (tickers) stopped, steward-ctl removed, dead-man restored",

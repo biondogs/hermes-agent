@@ -56,6 +56,11 @@ ci/hermes-estate-twin/
   tests/
     test_scrub_canary.sh  — seeded canary secret proves scanner blocks
     test_isolation.sh     — isolation probe test
+    test_cross_user_dbwall.sh — steward DB-wall law (t_9a198935): RED
+                            reproduces the cross-user WAL lockout, GREEN
+                            proves the setgid+umask-002 regime with the
+                            steward-reads/primary-writes pair on every twin
+                            board DB; wired into `make test` via twin-test
 ```
 
 ## Quick start

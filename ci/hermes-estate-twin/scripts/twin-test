@@ -62,6 +62,11 @@ for url in [\"http://mock-model:8080/health\", \"http://fake-telegram:8081/healt
         print(f\"  FAIL {url}: {e}\")
 "
   '
+  # Steward DB-wall law (t_9a198935): cross-user WAL/SHM ownership must never
+  # strand a board. RED reproduces the 2026-11-28 lockout, GREEN proves the
+  # sanctioned setgid+umask-002 regime with the default's read/write pair.
+  echo "=== twin-test: cross-user DB wall test (t_9a198935) ===" >&2
+  bash "$TWIN_DIR/tests/test_cross_user_dbwall.sh"
   # Regression guard for twin-eval.sh early-exit typo class (R1 item 1)
   echo "=== twin-test: twin-eval.sh smoke test ===" >&2
   TMPHOME=$(mktemp -d)

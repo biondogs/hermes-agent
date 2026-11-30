@@ -52,12 +52,15 @@ def test_worker_stop_hard_cancels_the_agent_before_and_after_construction(tmp_pa
             self.stopped, self.finish = threading.Event(), threading.Event()
             self.stopped.set()
             self.finish.set()
+            self.attached = threading.Event()
+            self.attached.set()
         def approval(self, data): pass
         def clarify(self, questions): pass
 
     monkeypatch.setattr(worker, 'bind_worker_policy', lambda frame: None)
     monkeypatch.setattr(worker, 'discover_profile_mcp', lambda policy: None)
     monkeypatch.setattr(worker, 'retire_agent', lambda agent: None)
+    monkeypatch.setattr(worker, '_bind_control_socket', lambda *a, **k: None)
     monkeypatch.setattr(worker, 'WorkerControls', Latched)
     monkeypatch.setattr('agent.runtime_session_store.WorkerRPC', lambda home: lambda *a, **k: {'owner_epoch': 1})
     monkeypatch.setattr('agent.runtime_session_store.RuntimeSessionStore', Store)

@@ -38,6 +38,8 @@ def _execute(tmp_path, monkeypatch, events, *, start_error=None, close_error=Non
         def __init__(self, *args, scope=None, **kwargs):
             self.stopped, self.finish = threading.Event(), threading.Event()
             self.finish.set()
+            self.attached = threading.Event()
+            self.attached.set()
         def approval(self, data): pass
         def clarify(self, questions): pass
 
@@ -45,6 +47,7 @@ def _execute(tmp_path, monkeypatch, events, *, start_error=None, close_error=Non
     monkeypatch.setattr(worker, 'bind_worker_policy', lambda frame: None)
     monkeypatch.setattr(worker, 'discover_profile_mcp', lambda policy: None)
     monkeypatch.setattr(worker, 'retire_agent', lambda agent: None)
+    monkeypatch.setattr(worker, '_bind_control_socket', lambda *a, **k: None)
     monkeypatch.setattr(worker, 'WorkerControls', Controls)
     monkeypatch.setattr('agent.runtime_session_store.WorkerRPC', RPC)
     monkeypatch.setattr('agent.runtime_session_store.RuntimeSessionStore', Store)

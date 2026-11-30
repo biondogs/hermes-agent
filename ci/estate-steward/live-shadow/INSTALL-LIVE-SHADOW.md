@@ -73,7 +73,8 @@ everything else is an ordinary read):
   `sender.py 7bdd1023c1190ce4bb0a4610c9681c69768bc9720e9eca86160c5773d7d49cce`,
   `listener.py 77e9d039751ad2e7883b2d3005b49456c29cf406c689557758d85e175e955161`
   (= the reviewed listener bytes).
-* `mode.json` (138 bytes, arch:estate 640):
+* `mode.json` (138 bytes, sha256 `fd024c64809bbb00f8a5214e0caa8ad2c18bdbbda0b49433d21f4a5428ff05f8`,
+  arch:estate 640):
   `{"mode": "propose-only", "shadow": true, "paused": false, "demoted": null, "updated_by": "go-live", "updated_at": "2026-11-28T18:58:39Z"}`
   — the go-live seed. **`shadow:true` is already true; `mode` is what changes.**
 * P3 (guard plugin, root read) — the install card records these against the

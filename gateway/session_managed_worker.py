@@ -934,9 +934,12 @@ async def execute_managed(authority, ref, row, policy):
             raise AuthorityRefusal('invalid_worker_frame')
     except (Exception, asyncio.CancelledError) as exc:
         # S-7/S-8/S-12: kanban execution with bound scope outlives gateway — never fence, never log as lost.
-        if _is_kanban_bound_execution(policy, scope):
+        # Bogus/invalid frames are worker failures, not restarts — they must settle as unknown.
+        if isinstance(exc, AuthorityRefusal) and exc.reason == 'invalid_worker_frame':
+            pass
+        elif _is_kanban_bound_execution(policy, scope):
             raise
-        if _is_detached_kanban_execution(policy, worker):
+        elif _is_detached_kanban_execution(policy, worker):
             raise
         import logging
         from storage_user_copy import error_type_name

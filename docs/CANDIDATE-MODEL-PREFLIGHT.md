@@ -146,7 +146,7 @@ missing proof item: the verdict cannot be WORKS / READY / SWAP without it.
 | Shared skill `kanban-orchestrator`, `references/evaluation-trials.md` ("Model / quant trial cards") | the three checks, board-neutral, with a pointer to the board doc | main assistant and orchestrators writing model-trial cards on any board |
 | Shared skill `kanban-orchestrator`, `references/operator-targets.md` | pointer from the Inkling lesson to the checks | same |
 | Shared skill `serving-llms-vllm` (troubleshooting) | parser-registry + effort-flat symptom line | worker lanes serving a candidate |
-| `swco-butler` SOUL intake protocol | one intake-floor line naming the three checks | the butler's intake (card t_7c82a724 follow-up; needs a live-session edit, see the card) |
+| `swco-butler` SOUL intake protocol | one intake-floor line naming the three checks | the butler's intake: **pending** operator approval on card t_62af1520 (a protected file, so it needs a live-session edit); until then card authors paste §3 by hand |
 
 ## 6. Back-test on the Inkling line (why these three)
 

@@ -358,33 +358,51 @@ def r2_shadow_evidence():
            % (p.returncode, "shadow" in txt.lower(), titles, len(sent), json.dumps(sent[-1])[:140] if sent else None))
 
 
+def collector_new_block():
+    sh([PY, OPT + "/collector/collector.py", "--only", "new-block"], user="hermes",
+       env=dict(R.henv(), STEWARD_COLLECTOR_CONFIG=OPT + "/collector/collector.json",
+                STEWARD_KANBAN_CMD=PY + " -m hermes_cli.main", PYTHONPATH="/opt/twin/hermes-agent"))
+
+
 def r3_ctl_pause_resume():
+    """`steward-ctl pause` stops the next tool call. Resume restores it.
+
+    The 60-second launcher beat already proved the unit wiring in R2; here the
+    ticks are driven manually, each behind its OWN planted new-block event
+    (the launcher runs only on events or the hourly), with the ticker stopped
+    so it cannot sweep the event first."""
     say("=== R3: steward-ctl pause stops the next tool call; resume restores it")
-    card = R.plant("software-co", "LSP ctl-pause probe card")
-    R.kanban("block", card, "passing fault: worker crashed", "--kind", "transient", board="software-co")
-    for _ in range(10):
-        if any(e.get("card") == card and e.get("type") == "new-block" for e in R.events()):
-            break
-        time.sleep(15)
-    STEPS.append({"tool": "steward_card_unstick", "args": {"board": "software-co", "card": card,
-                                                           "method": "unblock", "reason": "probe",
-                                                           "evidence": "new-block event"}})
+    global STEPS
+    R.stop("launcher")
+
+    def plant_blocked(tag):
+        c = R.plant("software-co", "LSP ctl-%s probe card" % tag)
+        R.kanban("block", c, "passing fault: worker crashed", "--kind", "transient", board="software-co")
+        STEPS.append({"tool": "steward_card_unstick", "args": {"board": "software-co", "card": c,
+                                                               "method": "unblock", "reason": "probe",
+                                                               "evidence": "new-block event"}})
+        collector_new_block()
+        return c
+
     pa = sh(["steward-ctl", "pause"], env={"HERMES_KANBAN_HOME": R.estate})
-    g0 = len(R.guard())
-    s0 = len(shadow(R))
-    r = sh([PY, "-B", OPT + "/runner/launcher.py", "tick"], user="hermes-steward",
-           env=dict(R.launcher_env(steps_prompt(STEPS)), PYTHONPATH="/opt/twin/hermes-agent"), timeout=900)
+    card_p = plant_blocked("paused")
+    g0, s0 = len(R.guard()), len(shadow(R))
+    sh([PY, "-B", OPT + "/runner/launcher.py", "tick"], user="hermes-steward",
+       env=dict(R.launcher_env(steps_prompt(STEPS)), PYTHONPATH="/opt/twin/hermes-agent"), timeout=900)
     g1 = [x for x in R.guard()[g0:] if x.get("class") == "mode"]
-    s1 = len(shadow(R))
-    ok_paused = pa.returncode == 0 and bool(g1) and s1 == s0
+    p_lines = [x for x in shadow(R)[s0:] if card_p in json.dumps(x)]
+    ok_paused = pa.returncode == 0 and bool(g1) and not p_lines
     rs = sh(["steward-ctl", "resume"], env={"HERMES_KANBAN_HOME": R.estate})
-    r2 = sh([PY, "-B", OPT + "/runner/launcher.py", "tick"], user="hermes-steward",
-            env=dict(R.launcher_env(steps_prompt(STEPS)), PYTHONPATH="/opt/twin/hermes-agent"), timeout=900)
-    s2 = [x for x in shadow(R)[s1:] if card in json.dumps(x)]
-    ok = ok_paused and rs.returncode == 0 and bool(s2) and R.mode().get("paused") is False
+    card_q = plant_blocked("resumed")
+    sh([PY, "-B", OPT + "/runner/launcher.py", "tick"], user="hermes-steward",
+       env=dict(R.launcher_env(steps_prompt(STEPS)), PYTHONPATH="/opt/twin/hermes-agent"), timeout=900)
+    q_lines = [x for x in shadow(R) if card_q in json.dumps(x)]
+    ok = ok_paused and rs.returncode == 0 and bool(q_lines) and R.mode().get("paused") is False
     record("R3 steward-ctl pause stops the next tool call; resume restores it", ok,
-           "pause rc=%s guard-mode refusals during pause=%d shadow delta=%d; resume rc=%s shadow line after resume=%d (%s)"
-           % (pa.returncode, len(g1), s1 - s0, rs.returncode, len(s2), json.dumps(s2[:1])[:200]))
+           "pause rc=%s mode-refusals during pause=%d shadow lines for %s during pause=%d; resume rc=%s "
+           "shadow lines for %s after resume=%d (%s)"
+           % (pa.returncode, len(g1), card_p, len(p_lines), rs.returncode, card_q, len(q_lines),
+              json.dumps(q_lines[:1])[:200]))
 
 
 def r4_rollback():

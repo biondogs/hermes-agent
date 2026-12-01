@@ -165,10 +165,11 @@ ln -sfn /home/hermes-steward/.hermes/launcher/jobs/steward-launcher \
         /home/arch/.hermes/hjobs/steward-launcher      # collector's job-failed view (S1 workaround)
 chmod g+x /home/arch/.hermes            # traverse for estate; NO listing (700 -> 710)
 chgrp estate /home/hermes-steward && chmod g+x /home/hermes-steward   # 750, group estate
-# the share law check, run as the primary user:
-cd /local/projects/software-co && git show 553ff7a5f9:ci/estate-steward/shared/db-share-recipe.sh \
-  | sudo -u arch tee /tmp/db-share-recipe-553ff.sh >/dev/null && chmod 755 /tmp/db-share-recipe-553ff.sh
-sudo -u arch /tmp/db-share-recipe-553ff.sh --check /home/arch/.hermes   # must print OK
+# the share law check (scope: live boards only — see recipe header):
+# The check verifies only live board dirs (kanban/boards/<active>); it
+# SKIPs _archived, state-snapshots, profiles, workspaces and the estate
+# home itself (MAIN kanban.db dir kept 700 per wall law t_9a198935).
+sudo -u arch "$PKG"/../../shared/db-share-recipe.sh --check /home/arch/.hermes   # must print OK (plus one SKIP line for MAIN)
 ```
 
 Then repeat P7 **as `hermes-steward`** — the DB reads and `hermes --version`

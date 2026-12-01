@@ -192,7 +192,7 @@ _kanban_detached_execution_ids = set()
 
 def get_kanban_detached_counts(authority=None):
     """``{"awaitable": managed workers without a socket, "detached": socket-tracked kanban workers}``."""
-    workers = list(getattr(authority, '_managed_workers', None) or {}.values())
+    workers = list((getattr(authority, '_managed_workers', None) or {}).values())
     detached = sum(1 for w in workers if getattr(w, 'control_socket', None) is not None)
     return {'awaitable': len(workers) - detached, 'detached': detached}
 

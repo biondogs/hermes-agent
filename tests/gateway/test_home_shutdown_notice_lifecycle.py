@@ -22,6 +22,8 @@ HOME_CHAT = "home-42"
 def runner(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("gateway.drain_control.drain_notification_suppressed", lambda: False)
+    # _hermes_home is captured at import time; point stuck-loop counts at tmp_path for isolation
+    monkeypatch.setattr("gateway.run_shutdown.GatewayShutdownMixin._stuck_loop_counts_path", lambda self: tmp_path / ".restart_failure_counts")
     runner, adapter = make_restart_runner()
     runner.config.platforms[Platform.TELEGRAM].home_channel = HomeChannel(
         platform=Platform.TELEGRAM, chat_id=HOME_CHAT, name="Family")

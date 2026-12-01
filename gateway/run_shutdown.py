@@ -2256,11 +2256,21 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             else:
                 try:
                     loop = asyncio.get_running_loop()
-                    try:
-                        await asyncio.wait_for(loop.shutdown_default_executor(), timeout=_exec_timeout)
-                    except Exception:
-                        pass
-                    logger.info("Shutdown phase: persist/default_executor done at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
+                    if getattr(loop, "_executor_shutdown_called", False):
+                        logger.info("Shutdown phase: persist/default_executor already shut down, skipping at +%.3fs", ctx.elapsed())
+                    else:
+                        try:
+                            await asyncio.wait_for(loop.shutdown_default_executor(), timeout=_exec_timeout)
+                        except Exception:
+                            pass
+                        # Reset so a reused loop (tests call stop() 10x in same process) stays usable;
+                        # production os._exit's immediately after, so this is a no-op there.
+                        try:
+                            loop._executor_shutdown_called = False
+                            loop._default_executor = None
+                        except Exception:
+                            pass
+                        logger.info("Shutdown phase: persist/default_executor done at +%.3fs (+%.3fs)", ctx.elapsed(), time.monotonic() - _persist_t0)
                 except Exception:
                     pass
             if _idle_stop:

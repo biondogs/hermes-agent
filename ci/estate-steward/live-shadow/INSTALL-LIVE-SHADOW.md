@@ -285,6 +285,46 @@ exist** and the boards must be unchanged (that trio is the shadow contract;
 the QA card t_66f06ce5 grades it after 3 days). Pause works from both sides:
 `steward-ctl pause` over SSH, `steward pause` on Telegram.
 
+## Known limits (from the runner README @ 553ff7a5f9)
+
+The runner documents its own limits in `ci/estate-steward/runner/README.md`
+("## Known limits") at the pinned commit `553ff7a5f9`. All six are repeated
+here in plain words so the 3-day shadow read can be done without hiding
+anything or digging through the repo. Nothing below is a fault of the
+install — these are how the programs behave.
+
+1. **One stray send-error line keeps a "sender failing" clock running.**
+   A send the server set aside (HTTP 400) or refused as a duplicate
+   (`duplicate_id`) is recorded in `control/sender.jsonl` with `error` and
+   **no `accepted_at`**. While such a line is the newest line of that file,
+   the collector's sender-failing window counts from it until the next
+   accepted send. The consequence, said plainly: one stray send-error line
+   can keep the sender-failing window open and feed a demotion trigger or
+   the outside-check view. So when a "sender failing" note appears during
+   the 3-day read, first check whether a new accepted send landed after it
+   (the newest line that *does* have `accepted_at`) before reading meaning
+   into the note.
+2. **The out/notify dirs are not pruned.** `out/notify/sent/` and
+   `rejected/` grow with every send — this part does not prune them.
+   Steady dir growth here is expected, not a fault signal.
+3. **Daemon attribution.** Check 4 asks a *fresh* Hermes process, not the
+   daemon: the launcher relies on having seen the daemon start. So a Hermes
+   daemon that someone else starts while one of the launcher's runs is in
+   progress would be taken for that run's own daemon.
+4. **Check 4 reads two Hermes internals** (`PluginManager._plugins`,
+   `hooks_registered`) for the hook names; where they are missing it falls
+   back to the public hook count — a weaker check, but one that keeps
+   working as Hermes changes.
+5. **`daemon_unreadable` means "could not look", not "acted".** A gateway
+   process owned by another account cannot be inspected: it is reported
+   (`daemon_unreadable`) and does not by itself stop new runs. Said plainly:
+   `daemon_unreadable` in the evidence log means the steward could NOT
+   inspect that process — it is *not* the steward acting on the gateway.
+6. **Not settled (needs an orchestrator ruling): an early-exit run leaves
+   its turn behind.** A run that ends before the limit in any way other
+   than `ok` leaves its turn in the daemon with the lock free — the next
+   run can start while that turn is still alive in the daemon.
+
 ## (e) ROLLBACK
 
 Order matters: stop the writes (mode), stop the beats (timers), then remove

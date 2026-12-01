@@ -1514,8 +1514,33 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """Managed kanban workers holding a control socket: they outlive this process and re-admit to
         the next gateway, so the restart wait must not hold for them."""
         from gateway.session_managed_worker import get_kanban_detached_counts
-        authority = getattr(self, "_session_authority", None)
-        return get_kanban_detached_counts(authority)["detached"]
+        authorities = []
+        reg = getattr(self, "session_authorities", None)
+        if reg is not None:
+            try:
+                from gateway.session_authorities import all_authorities
+                authorities = list(all_authorities(self) or [])
+            except Exception:
+                authorities = []
+            if not authorities:
+                # fallback via registry internals
+                try:
+                    authorities = list(getattr(reg, "_by_home", {}).values()) if hasattr(reg, "_by_home") else []
+                except Exception:
+                    pass
+        if not authorities:
+            single = getattr(self, "_session_authority", None)
+            if single is not None:
+                authorities = [single]
+        if not authorities:
+            return 0
+        total = 0
+        for auth in authorities:
+            try:
+                total += get_kanban_detached_counts(auth)["detached"]
+            except Exception:
+                continue
+        return total
 
     def _wedged_chat_agent_count(self) -> int:
         """Running chat agents with no activity for ``agent.gateway_timeout`` (0 when disabled);

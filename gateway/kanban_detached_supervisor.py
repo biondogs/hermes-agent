@@ -17,14 +17,17 @@ def _resolve_homes():
         # multiplex: also scan named profiles under same root
         try:
             from gateway.run import _multiplex_profile_homes
-            from hermes_cli.config import load_gateway_config
+            try:
+                from gateway.config import load_gateway_config
+            except ImportError:
+                from hermes_cli.config import load_gateway_config
             cfg = load_gateway_config()
             for _, ph in _multiplex_profile_homes(cfg):
                 ph = Path(ph).resolve()
                 if ph != h and ph not in homes:
                     homes.append(ph)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Kanban adopt: multiplex profile homes lookup failed: %s", exc)
         return homes
     except Exception:
         return []
@@ -69,6 +72,18 @@ def adopt_detached_kanban_workers(authority):
     if not homes:
         logger.info("Kanban adopt: no homes resolved — skip")
         return 0
+    # log homes scanned
+    try:
+        counts = {}
+        for _h in homes:
+            ob = _h / "worker-outboxes"
+            try:
+                counts[str(_h)] = len([e for e in ob.iterdir() if e.is_dir()]) if ob.exists() else 0
+            except Exception:
+                counts[str(_h)] = -1
+        logger.info("Kanban adopt: scanning homes=%s counts=%s", [str(h) for h in homes], counts)
+    except Exception:
+        pass
     adopted = 0
     for home in homes:
         outboxes = home / "worker-outboxes"
@@ -79,10 +94,6 @@ def adopt_detached_kanban_workers(authority):
             if not entry.is_dir():
                 continue
             logger.info("Kanban adopt: attempt outbox=%s", entry.name)
-            sock_path = entry / "control.sock"
-            if not sock_path.exists():
-                logger.info("Kanban adopt: skip outbox=%s reason=no_control_sock", entry.name)
-                continue
             scope_path = entry / "scope.json"
             if not scope_path.exists():
                 logger.info("Kanban adopt: skip outbox=%s reason=no_scope_json", entry.name)
@@ -91,6 +102,15 @@ def adopt_detached_kanban_workers(authority):
                 scope = json.loads(scope_path.read_text())
             except Exception as exc:
                 logger.info("Kanban adopt: skip outbox=%s reason=scope_read_failed err=%s", entry.name, exc)
+                continue
+            # Resolve socket path: prefer control_socket_path from scope.json, fallback to outbox/control.sock
+            ctrl = scope.get("control_socket_path")
+            if ctrl:
+                sock_path = Path(ctrl)
+            else:
+                sock_path = entry / "control.sock"
+            if not sock_path.exists():
+                logger.info("Kanban adopt: skip outbox=%s reason=no_control_sock", entry.name)
                 continue
             execution_id = scope.get("execution_id")
             if not execution_id:

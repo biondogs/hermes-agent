@@ -571,6 +571,7 @@ def execute(frame, channel):
                 _scope_doc['birth'] = None
             if _kanban_ctx:
                 _scope_doc['kanban'] = _kanban_ctx
+            _scope_doc['control_socket_path'] = str(listener_path)
             _scope_path.write_text(_js.dumps(_scope_doc))
         except Exception:
             pass
@@ -679,27 +680,91 @@ class PrestartRefusal(RuntimeError):
     """The attempt cannot start (kanban_skills_unavailable); the process exits 77."""
 
 
-def _bind_control_socket(home, execution_id):
-    """Listening AF_UNIX socket inside the 0700 outbox, or None (no AF_UNIX, path too long): the
-    stdin pipe then stays the control channel and the worker dies with its owner's restart."""
-    import socket
-    if not hasattr(socket, 'AF_UNIX'):
-        return None
-    directory = outbox_dir(home, execution_id)
-    path = directory / 'control.sock'
+def _control_socket_dir():
+    """Short private dir for the AF_UNIX listener: XDG_RUNTIME_DIR/hermes-kw or /tmp/hermes-kw-<uid>."""
+    import stat as _stat
+    uid = None
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        uid = os.getuid()
+    except AttributeError:
+        pass
+    candidates = []
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        candidates.append(Path(xdg) / "hermes-kw")
+    if uid is not None:
+        candidates.append(Path(f"/tmp/hermes-kw-{uid}"))
+    else:
+        candidates.append(Path("/tmp/hermes-kw"))
+    for d in candidates:
+        try:
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+            # owner check
+            try:
+                st = d.stat()
+                if uid is not None and st.st_uid != uid:
+                    continue
+                if _stat.S_IMODE(st.st_mode) & 0o077:
+                    # try to tighten
+                    with contextlib.suppress(OSError):
+                        os.chmod(d, 0o700)
+            except OSError:
+                pass
+            # verify we own it and perms are 0700
+            try:
+                st = d.stat()
+                if uid is not None and st.st_uid != uid:
+                    continue
+            except OSError:
+                continue
+            return d
+        except OSError:
+            continue
+    return None
+
+
+def _bind_control_socket(home, execution_id):
+    """Listening AF_UNIX socket in a short private dir, or None on failure (logged)."""
+    import hashlib as _hl
+    import socket as _sock
+    if not hasattr(_sock, 'AF_UNIX'):
+        return None
+    # Ensure outbox dir exists (scope.json lives there even when socket is elsewhere)
+    try:
+        outbox_dir(home, execution_id).mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        pass
+    sock_dir = _control_socket_dir()
+    if sock_dir is None:
+        logger.warning("control socket: no usable socket dir for %s", execution_id)
+        return None
+    name = _hl.sha256(str(execution_id).encode()).hexdigest()[:24] + ".sock"
+    path = sock_dir / name
+    try:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
         try:
             listener.bind(str(path))
-            os.chmod(path, 0o600)
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o600)
             listener.listen(1)
-        except OSError:
+        except OSError as exc:
             listener.close()
-            raise
-    except OSError:
+            p = str(path)
+            logger.warning("control socket bind failed path=%s len=%d err=%s", p, len(p.encode()), exc)
+            return None
+    except OSError as exc:
+        p = str(path) if 'path' in locals() else "<unknown>"
+        try:
+            bl = len(p.encode())
+        except Exception:
+            bl = -1
+        logger.warning("control socket bind failed path=%s len=%d err=%s", p, bl, exc)
         return None
     return listener
 

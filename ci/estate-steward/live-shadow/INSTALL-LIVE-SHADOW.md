@@ -169,7 +169,7 @@ chgrp estate /home/hermes-steward && chmod g+x /home/hermes-steward   # 750, gro
 # The check verifies only live board dirs (kanban/boards/<active>); it
 # SKIPs _archived, state-snapshots, profiles, workspaces and the estate
 # home itself (MAIN kanban.db dir kept 700 per wall law t_9a198935).
-sudo -u arch "$PKG"/../../shared/db-share-recipe.sh --check /home/arch/.hermes   # must print OK (plus one SKIP line for MAIN)
+sudo -u arch "$PKG"/../shared/db-share-recipe.sh --check /home/arch/.hermes   # must print OK (plus one SKIP line for MAIN)
 ```
 
 Then repeat P7 **as `hermes-steward`** — the DB reads and `hermes --version`

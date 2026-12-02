@@ -8,27 +8,11 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-def _resolve_homes():
+def _resolve_homes(config=None):
     """All HERMES_HOME roots that may hold worker-outboxes (single + multiplex)."""
     try:
-        from hermes_constants import get_hermes_home
-        h = Path(get_hermes_home()).resolve()
-        homes = [h]
-        # multiplex: also scan named profiles under same root
-        try:
-            from gateway.run import _multiplex_profile_homes
-            try:
-                from gateway.config import load_gateway_config
-            except ImportError:
-                from hermes_cli.config import load_gateway_config
-            cfg = load_gateway_config()
-            for _, ph in _multiplex_profile_homes(cfg):
-                ph = Path(ph).resolve()
-                if ph != h and ph not in homes:
-                    homes.append(ph)
-        except Exception as exc:
-            logger.warning("Kanban adopt: multiplex profile homes lookup failed: %s", exc)
-        return homes
+        from gateway.worker_outbox_homes import all_worker_homes
+        return all_worker_homes(config)
     except Exception:
         return []
 
@@ -68,7 +52,23 @@ def _resolve_serving_authority(runner_or_authority, home):
 def adopt_detached_kanban_workers(authority):
     """Enumerate running kanban tasks with outbox control.sock, verify liveness,
     dial socket, send reconnect, rebuild ManagedWorker handles. Returns adopted count."""
-    homes = _resolve_homes()
+    # Thread runner/config into _resolve_homes so multiplex homes resolve on real path
+    _cfg = None
+    try:
+        _cfg = getattr(authority, 'config', None)
+        if _cfg is None:
+            # authority may be runner facade
+            _runner = getattr(authority, 'session_authorities', None)
+            if _runner is not None:
+                _cfg = getattr(authority, 'config', None)
+            else:
+                # try runner on authority's runner attr
+                _r2 = getattr(authority, 'runner', None)
+                if _r2 is not None:
+                    _cfg = getattr(_r2, 'config', None)
+    except Exception:
+        pass
+    homes = _resolve_homes(_cfg)
     if not homes:
         logger.info("Kanban adopt: no homes resolved — skip")
         return 0
@@ -104,12 +104,9 @@ def adopt_detached_kanban_workers(authority):
                 logger.info("Kanban adopt: skip outbox=%s reason=scope_read_failed err=%s", entry.name, exc)
                 continue
             # Resolve socket path: prefer control_socket_path from scope.json, fallback to outbox/control.sock
-            ctrl = scope.get("control_socket_path")
-            if ctrl:
-                sock_path = Path(ctrl)
-            else:
-                sock_path = entry / "control.sock"
-            if not sock_path.exists():
+            from gateway.worker_outbox_homes import control_socket_path_for_scope as _csp
+            sock_path = _csp(scope, entry)
+            if not Path(sock_path).exists():
                 logger.info("Kanban adopt: skip outbox=%s reason=no_control_sock", entry.name)
                 continue
             execution_id = scope.get("execution_id")

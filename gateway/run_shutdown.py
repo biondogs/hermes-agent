@@ -1766,22 +1766,32 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                     def _load_checkpoint_rows():
                         try:
                             from pathlib import Path as _CP
-                            from hermes_constants import get_hermes_home as _GH
                             import json as _J, os as _O
-                            _cp = _CP(_GH()) / "processes.json"
-                            if not _cp.exists():
-                                return []
-                            rows = _J.loads(_cp.read_text())
+                            _runner_cfg = getattr(self, 'config', None)
+                            try:
+                                from gateway.worker_outbox_homes import all_worker_homes as _awh2
+                                _homes = _awh2(_runner_cfg)
+                            except Exception:
+                                from hermes_constants import get_hermes_home as _GH
+                                _homes = [_CP(_GH())]
                             out = []
-                            for r in rows:
-                                pid = r.get("pid")
-                                if not pid:
+                            for _home in _homes:
+                                _cp = _CP(_home) / "processes.json"
+                                if not _cp.exists():
                                     continue
                                 try:
-                                    _O.kill(int(pid), 0)
+                                    rows = _J.loads(_cp.read_text())
                                 except Exception:
                                     continue
-                                out.append(r)
+                                for r in rows:
+                                    pid = r.get("pid")
+                                    if not pid:
+                                        continue
+                                    try:
+                                        _O.kill(int(pid), 0)
+                                    except Exception:
+                                        continue
+                                    out.append(r)
                             return out
                         except Exception:
                             return []

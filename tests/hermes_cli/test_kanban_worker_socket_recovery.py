@@ -204,12 +204,11 @@ async def test_connecting_is_not_an_answer(monkeypatch, _worker_env, clock):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", [
     gateway_client.GatewayClientError("Gateway connection failed; no local fallback"),
-    GUE("Gateway starting: deadline", "starting", "deadline"),
     GUE("Gateway inaccessible: invalid_control_peer", "inaccessible", "invalid_control_peer"),
     gateway_client.GatewayRPCError("runtime_draining"),
-], ids=["refused", "starting", "control-reset", "draining"])
+], ids=["refused", "control-reset", "draining"])
 async def test_an_owner_silent_for_the_whole_budget_fails_the_worker(monkeypatch, _worker_env, clock, fault):
-    # Every restart shape still ends at OWNER_WAIT_S when it never clears.
+    # Non-starting restart shapes still end at OWNER_WAIT_S when they never clear.
     owner = _Owner(connects=[None], receipts=["pending", _disconnect()], after=fault)
 
     with pytest.raises(gateway_client.GatewayClientError, match=rf"owner silent for 1[89]\ds: {fault}"):
@@ -217,6 +216,18 @@ async def test_an_owner_silent_for_the_whole_budget_fails_the_worker(monkeypatch
     assert clock.now >= kanban_worker_client.OWNER_WAIT_S
     # Jittered exponential backoff (capped at 8-16 s) between dials, not one dial a second.
     assert 3 < owner.dials < 40 and owner.calls.count("kanban.run") == 1
+
+
+@pytest.mark.asyncio
+async def test_starting_owner_uses_boot_wait_budget(monkeypatch, _worker_env, clock):
+    # 'starting' is a live booting owner: worker survives past OWNER_WAIT_S and fails at OWNER_BOOT_WAIT_S.
+    fault = GUE("Gateway starting: deadline", "starting", "deadline")
+    owner = _Owner(connects=[None], receipts=["pending", _disconnect()], after=fault)
+
+    with pytest.raises(gateway_client.GatewayClientError, match=rf"owner silent for 9\d\ds: {fault}"):
+        await _run(owner, monkeypatch, _worker_env)
+    assert clock.now >= kanban_worker_client.OWNER_BOOT_WAIT_S
+    assert 3 < owner.dials < 120 and owner.calls.count("kanban.run") == 1
 
 
 @pytest.mark.asyncio

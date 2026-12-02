@@ -124,20 +124,15 @@ def _classify_host_evidence(error_text: str, worker_output: str = "") -> str | N
     hay = f"{error_text or ''} {worker_output or ''}"
     if _PRESTART_RE.search(hay):
         return "prestart_refusal"
-    if _HOST_RESTART_TEXT_RE.search(hay):
-        return "host_restart"
-    if _KANBAN_OWNER_REFUSED_RE.search(hay) and _death_in_bounce_window():
+    if _HOST_RESTART_TEXT_RE.search(hay) or (_KANBAN_OWNER_REFUSED_RE.search(hay) and _death_in_bounce_window()):
         return "host_restart"
     if _HOST_EOF_RE.search(hay):
         # EOFError alone is ambiguous; confirm it fell inside a bounce window.
         # Contract: "`managed worker lost: EOFError` inside a bounce window -> host_restart".
-        # Without a bounce, treat as generic worker_error (don't inflate host count).
         if _death_in_bounce_window():
             return "host_restart"
         return None
-    if _HOST_STALL_RE.search(hay):
-        return "host_stall"
-    return None
+    return "host_stall" if _HOST_STALL_RE.search(hay) else None
 
 def _host_crash_count_24h(conn, task_id: str) -> int:
     """Count host_restart/host_stall failures for card in last 24 h.

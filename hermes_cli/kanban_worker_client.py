@@ -103,13 +103,6 @@ async def run(params, board_db):
             if _is_starting:
                 if claim.boot_deadline is None:
                     claim.boot_deadline = claim.answered + OWNER_BOOT_WAIT_S
-            else:
-                # Non-starting answer (or transport loss) resets the boot window base.
-                # Only count as answered if the owner actually answered (Gateway errors have state).
-                from hermes_cli.gateway_client import GatewayUnavailableError
-                if isinstance(exc, GatewayUnavailableError) and getattr(exc, 'state', None) in _TRANSIENT_OWNER_STATES:
-                    claim.answered = time.monotonic()
-                    claim.boot_deadline = None
             if claim.silent_for() >= claim.owner_wait_s():
                 if claim.admission_id is None and _is_drain_refusal(exc):
                     # F27: a drain refusal that never admitted the claim (no marker written,

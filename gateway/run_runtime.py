@@ -879,12 +879,19 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
                 # (control.sock + scope.json with kanban task), not every live session.
                 # Overbroad fallback masks settle for non-kanban sessions (S-15a).
                 from pathlib import Path as _P
-                from hermes_constants import get_hermes_home as _gh
                 import json as _js
-                _home = _P(_gh())
-                _outboxes = _home / "worker-outboxes"
+                _cfg2 = getattr(runner, 'config', None)
+                try:
+                    from gateway.worker_outbox_homes import all_worker_homes as _awh2
+                    _homes2 = _awh2(_cfg2)
+                except Exception:
+                    from hermes_constants import get_hermes_home as _gh
+                    _homes2 = [_P(_gh())]
                 _kanban_sids = set()
-                if _outboxes.exists():
+                for _home in _homes2:
+                    _outboxes = _home / "worker-outboxes"
+                    if not _outboxes.exists():
+                        continue
                     for _entry in _outboxes.iterdir():
                         try:
                             _sp = _entry / "scope.json"

@@ -1539,35 +1539,17 @@ def backfill_compression_created_sources(store):
     return stamped
 
 
-async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):
-    """Call after exclusive profile ownership, before connecting adapters/API.
+def collect_boot_excluded_ids(runner) -> set | None:
+    """Production boot-exclusion: all detached worker EIDs+SIDs across all_worker_homes with liveness.
 
-    ``register=False`` builds a served secondary's authority without making it the runner's
-    launch authority (``runner.session_authority``); the per-home registry owns the lookup.
-    ``persistence`` is the profile's storage interface handle; without one the authority takes the handle
-    the runner's session store resolves for the active scope, and refuses to start without one.
+    Called by initialize_session_authority; tests drive this directly so the
+    revert-probe (replacing this module with the r37 blob) flips discriminators RED.
     """
-    if persistence is None:
-        persistence = runner.session_store._scoped_persistence()
-    if persistence is None:
-        from persistence import StoreUnavailable
-        raise StoreUnavailable('the session store has no storage interface handle')
-    store_key = persistence.scope.hermes_home_key
-    epoch = await asyncio.to_thread(persistence.runtime.begin_epoch, instance_id=instance_id)
-    # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
-    await asyncio.to_thread(persistence.admissions.recover, epoch=epoch)
-    # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
-    from gateway.session_unattended_unknown import settle_recovered_unattended
-    # Detached kanban workers survive restart — exclude their executions from boot settlement
     try:
         from gateway.session_managed_worker import _kanban_detached_execution_ids as _kdeids
         _boot_exclude = set(_kdeids)
     except ImportError:
         _boot_exclude = None
-    # Also scan worker-outboxes on disk (in-memory set is empty at boot)
-    # S-12 custody-transfer: exclude live detached kanban workers' admissions
-    # from settle. An outbox with live control.sock + live pid is a surviving
-    # worker whose admission must be re-admitted, not settled.
     try:
         from gateway.worker_outbox_homes import all_worker_homes as _awh, control_socket_path_for_scope as _csp
         from pathlib import Path as _P
@@ -1595,6 +1577,29 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
                     pass
     except Exception:
         pass
+    return _boot_exclude
+
+
+async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):
+    """Call after exclusive profile ownership, before connecting adapters/API.
+
+    ``register=False`` builds a served secondary's authority without making it the runner's
+    launch authority (``runner.session_authority``); the per-home registry owns the lookup.
+    ``persistence`` is the profile's storage interface handle; without one the authority takes the handle
+    the runner's session store resolves for the active scope, and refuses to start without one.
+    """
+    if persistence is None:
+        persistence = runner.session_store._scoped_persistence()
+    if persistence is None:
+        from persistence import StoreUnavailable
+        raise StoreUnavailable('the session store has no storage interface handle')
+    store_key = persistence.scope.hermes_home_key
+    epoch = await asyncio.to_thread(persistence.runtime.begin_epoch, instance_id=instance_id)
+    # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
+    await asyncio.to_thread(persistence.admissions.recover, epoch=epoch)
+    # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
+    from gateway.session_unattended_unknown import settle_recovered_unattended
+    _boot_exclude = collect_boot_excluded_ids(runner)
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch, exclude_execution_ids=_boot_exclude)
     await asyncio.to_thread(backfill_legacy_session_owners, persistence)
     await asyncio.to_thread(backfill_compression_created_sources, persistence)

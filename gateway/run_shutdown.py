@@ -1708,14 +1708,22 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                     # (running task with kanban context) OR whose disk scope.json has kanban binding.
                     # This works regardless of worker liveness, run_id, or control.sock presence.
                     kanban_task_ids = set()
-                    # (1) Always scan disk for kanban-bound scopes — NOT guarded by `if not detached_sids`
+                    _kanban_sids = set()
+                    # (1) Scan disk for kanban-bound scopes across all profile homes
                     try:
                         from pathlib import Path as _P
-                        from hermes_constants import get_hermes_home as _gh
                         import json as _js
-                        _home = _P(_gh())
-                        _outboxes = _home / "worker-outboxes"
-                        if _outboxes.exists():
+                        _runner_cfg2 = getattr(runner, 'config', None)
+                        try:
+                            from gateway.worker_outbox_homes import all_worker_homes as _awh_excl
+                            _excl_homes = _awh_excl(_runner_cfg2)
+                        except Exception:
+                            from hermes_constants import get_hermes_home as _gh
+                            _excl_homes = [_P(_gh())]
+                        for _home in _excl_homes:
+                            _outboxes = _home / "worker-outboxes"
+                            if not _outboxes.exists():
+                                continue
                             for _entry in _outboxes.iterdir():
                                 try:
                                     _sp = _entry / "scope.json"
@@ -1726,37 +1734,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                                         _tid = _sc["kanban"].get("task_id")
                                         if _tid:
                                             kanban_task_ids.add(_tid)
-                                    # also collect session_ids for suffix matching
                                     _kanban_sid = _sc.get("session_id")
                                     if _kanban_sid and _sc.get("kanban"):
                                         kanban_task_ids.add(_kanban_sid)
-                                except Exception:
-                                    continue
-                    except Exception:
-                        pass
-                    # (2) Also resolve kanban task_ids from the board DB (running tasks with kanban association)
-                    # For live gateway, check the kanban tasks via DB; for test isolation, just use disk truth.
-                    # The registry rows with owner_task_id in kanban_task_ids are the kanban-bound ones.
-                    # (3) Derive exclusion: every registry row bound to kanban is excluded.
-                    # A row is kanban-bound if owner_task_id is a kanban task id, or its
-                    # session_key/parent_session_id matches a known kanban session_id from disk.
-                    _kanban_sids = set()
-                    try:
-                        from pathlib import Path as _P2
-                        from hermes_constants import get_hermes_home as _gh2
-                        import json as _js2
-                        _home2 = _P2(_gh2())
-                        _outboxes2 = _home2 / "worker-outboxes"
-                        if _outboxes2.exists():
-                            for _entry in _outboxes2.iterdir():
-                                try:
-                                    _sc2 = _js2.loads((_entry / "scope.json").read_text())
-                                    if _sc2.get("kanban") and _sc2.get("session_id"):
-                                        _kanban_sids.add(_sc2["session_id"])
-                                    # Also include bare execution session ids
-                                    _exec_sid = _sc2.get("session_id")
-                                    if _exec_sid and _sc2.get("kanban"):
-                                        _kanban_sids.add(_exec_sid)
+                                        _kanban_sids.add(_kanban_sid)
                                 except Exception:
                                     continue
                     except Exception:
@@ -1767,7 +1748,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                         try:
                             from pathlib import Path as _CP
                             import json as _J, os as _O
-                            _runner_cfg = getattr(self, 'config', None)
+                            _runner_cfg = getattr(runner, 'config', None)
                             try:
                                 from gateway.worker_outbox_homes import all_worker_homes as _awh2
                                 _homes = _awh2(_runner_cfg)

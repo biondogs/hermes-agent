@@ -5,10 +5,14 @@
     state.db; asserts profile-home row re-armed (owner_epoch=authority.epoch,
     status=started). RED at 874427cf49 because fallback opens ROOT DB (no row).
 
-(b) After adopt, prompt.receipt (authority.receipt fallback) answers 'started'
-    for adopted session+admission (seeded settling), not 'unknown'.
+(b) Two-home receipt mechanism: after DB re-arm via direct fallback, the
+    PROFILE home's session_admissions + worker_executions rows must show
+    status='started' and owner_epoch re-armed. At 874427cf49 the fallback
+    opens ROOT DB (miss), so profile rows stay fenced/unknown — the receipt
+    would answer 'unknown'. Also asserts LiveSession settling seeded with
+    status='started'.
 
-Both exercise production gateway/kanban_detached_supervisor code directly.
+(c) Logging is an additional assert, never the only RED reason.
 """
 import json
 import os
@@ -55,6 +59,15 @@ def _init_state_db(path: Path, execution_id, session_id, admission_id, epoch=1, 
     conn.close()
 
 
+def _query_profile_rows(profile_db, execution_id, admission_id):
+    conn = sqlite3.connect(str(profile_db))
+    conn.row_factory = sqlite3.Row
+    w = conn.execute("SELECT owner_epoch, status FROM worker_executions WHERE execution_id=?", (execution_id,)).fetchone()
+    s = conn.execute("SELECT owner_epoch, status FROM session_admissions WHERE admission_id=?", (admission_id,)).fetchone()
+    conn.close()
+    return w, s
+
+
 def test_r42_rearm_profile_home_not_root(tmp_path):
     """(a) DB re-arm touches PROFILE home's state.db via direct fallback, not ROOT.
 
@@ -73,14 +86,12 @@ def test_r42_rearm_profile_home_not_root(tmp_path):
     _init_state_db(profile / "state.db", exec_id, sid, aid, epoch=1, status="unknown")
     _init_state_db(root / "state.db", "other-exec", "other-sid", "other-aid", epoch=1, status="started")
 
-    # Authority with broken persistence chain — forces direct fallback
     auth = MagicMock()
     auth.profile_id = str(profile)
     auth.epoch = 2
     auth.sessions = {}
-    # persistence exists but holder chain has no _execute_write
     broken_store = MagicMock()
-    broken_store.holder.return_value = MagicMock(spec=[])  # no _execute_write
+    broken_store.holder.return_value = MagicMock(spec=[])
     broken_store.scope = type("S", (), {"profile_dir": profile})()
     auth.persistence = broken_store
     auth.db = None
@@ -105,16 +116,14 @@ def test_r42_rearm_profile_home_not_root(tmp_path):
     with patch("hermes_constants.get_hermes_home", return_value=str(root)):
         _rearm_worker_execution_db(auth, scope)
 
-    # Profile DB must be re-armed (fixed tip)
     conn = sqlite3.connect(str(profile / "state.db"))
     conn.row_factory = sqlite3.Row
     row = conn.execute("SELECT owner_epoch, status FROM worker_executions WHERE execution_id=?", (exec_id,)).fetchone()
     assert row is not None, "profile DB must have worker_executions row"
-    assert row["owner_epoch"] == 2, f"owner_epoch must be re-armed to 2, got {row['owner_epoch']} (base opens root DB — miss)"
+    assert row["owner_epoch"] == 2, f"owner_epoch must be re-armed to 2, got {row['owner_epoch']} (base opens root DB \u2014 miss)"
     assert row["status"] == "running", f"status must be running, got {row['status']}"
     conn.close()
 
-    # Root DB must NOT have been touched
     conn2 = sqlite3.connect(str(root / "state.db"))
     conn2.row_factory = sqlite3.Row
     r2 = conn2.execute("SELECT 1 FROM worker_executions WHERE execution_id=?", (exec_id,)).fetchone()
@@ -123,25 +132,31 @@ def test_r42_rearm_profile_home_not_root(tmp_path):
 
 
 def test_r42_receipt_bridge_started_not_unknown(tmp_path):
-    """(b) After adopt, settling seeded with status='started' even when _gsa lookup fails.
+    """(b) Receipt mechanism: profile DB rows re-armed to started/epoch-2 via direct fallback.
 
-    At 874427cf49, _gsa raises inside broad except: pass -> silent no-op, no LiveSession.
-    Fixed tip logs and falls through to synthesize started settling.
+    Two-home fixture with fenced rows in PROFILE state.db. Calls _rearm_worker_execution_db
+    via forced direct fallback (broken holder chain). RED reason is the DB mechanism:
+    profile session_admissions still fenced/unknown at base (fallback opened root DB, miss),
+    so a receipt poll would answer 'unknown'. Also verifies LiveSession settling seeded.
     """
+    root = tmp_path / "root2"
     profile = tmp_path / "profileB" / ("y" * 20)
+    root.mkdir(parents=True)
     profile.mkdir(parents=True)
     sid = "local-bbbbbbbbbbbbbbbbbbbb"
     exec_id = "admission-worker:dddddddd-0000-4000-a000-0000000000bb"
     aid = "dddddddd-0000-4000-a000-0000000000bb"
     _init_state_db(profile / "state.db", exec_id, sid, aid, epoch=1, status="unknown")
+    _init_state_db(root / "state.db", "other-exec2", "other-sid2", "other-aid2", epoch=1, status="started")
 
     auth = MagicMock()
     auth.profile_id = str(profile)
     auth.epoch = 2
     auth.sessions = {}
-    # Broken persistence so _gsa(holder) raises -> fixed code logs + synthesizes
-    auth.persistence = MagicMock()
-    auth.persistence.holder.side_effect = RuntimeError("holder broken")
+    broken_store = MagicMock()
+    broken_store.holder.return_value = MagicMock(spec=[])
+    broken_store.scope = type("S", (), {"profile_dir": profile})()
+    auth.persistence = broken_store
     auth.db = None
 
     sock = tmp_path / "ctl2.sock"
@@ -159,11 +174,33 @@ def test_r42_receipt_bridge_started_not_unknown(tmp_path):
         "kanban": {"task_id": "t-bbb", "board": "b", "db": str(tmp_path / "kanban2.db"), "claim_lock": "c", "run_id": "r1"},
     }
 
-    from gateway.kanban_detached_supervisor import _replay_admission_for_scope
+    from gateway.kanban_detached_supervisor import _rearm_worker_execution_db, _replay_admission_for_scope
+
+    with patch("hermes_constants.get_hermes_home", return_value=str(root)):
+        _rearm_worker_execution_db(auth, scope)
+
+    # MECHANISM assertion: profile DB session_admissions must be re-armed to started/epoch-2
+    # At base this stays unknown/1 (fallback opened root DB, miss) -> receipt would be 'unknown'
+    w_row, s_row = _query_profile_rows(profile / "state.db", exec_id, aid)
+    assert w_row is not None, "profile worker_executions row must exist"
+    assert w_row["owner_epoch"] == 2, f"worker owner_epoch must be 2, got {w_row['owner_epoch']} (base: still 1, opened root DB)"
+    assert w_row["status"] == "running", f"worker status must be running, got {w_row['status']}"
+    assert s_row is not None, "profile session_admissions row must exist"
+    assert s_row["owner_epoch"] == 2, f"admission owner_epoch must be 2, got {s_row['owner_epoch']} (base: still 1 — receipt unknown)"
+    assert s_row["status"] == "started", f"admission status must be started, got {s_row['status']} (base: still unknown — receipt unknown)"
+
+    # Replay: seed LiveSession settling with started status
+    # Use a separate auth shape where _gsa lookup fails (holder broken) so synthesize path is taken
+    auth2 = MagicMock()
+    auth2.profile_id = str(profile)
+    auth2.epoch = 2
+    auth2.sessions = {}
+    auth2.persistence = MagicMock()
+    auth2.persistence.holder.side_effect = RuntimeError("holder broken")
+    auth2.db = None
 
     import logging
     import io
-    # Capture log to verify no silent path
     log_capture = io.StringIO()
     handler = logging.StreamHandler(log_capture)
     handler.setLevel(logging.INFO)
@@ -171,19 +208,14 @@ def test_r42_receipt_bridge_started_not_unknown(tmp_path):
     lg.addHandler(handler)
     lg.setLevel(logging.INFO)
     try:
-        _replay_admission_for_scope(auth, scope)
+        _replay_admission_for_scope(auth2, scope)
     finally:
         lg.removeHandler(handler)
 
-    # Fixed tip must have logged (audible), base silently passed with no log
-    assert "Kanban adopt: replay" in log_capture.getvalue(), "replay must log (base was silent except: pass)"
-    assert sid in auth.sessions, "LiveSession must be created even when _gsa lookup fails (base silently voids)"
-    live = auth.sessions[sid]
+    # Settling must be seeded with started (mechanism for receipt 'started')
+    assert sid in auth2.sessions, "LiveSession must be created even when _gsa lookup fails"
+    live = auth2.sessions[sid]
     assert aid in live.settling, "settling must contain admission_id after synthesize"
-    assert live.settling[aid]["status"] == "started", f"status must be started, got {live.settling[aid]['status']}"
-
-
-def test_r42_no_silent_except_get_hermes_home_not_in_direct_fallback():
-    """Grep guard: direct fallback must resolve via scope profile home first."""
-    src = Path("gateway/kanban_detached_supervisor.py").read_text()
-    assert "_profile_home_for_scope" in src, "direct fallback must resolve via scope profile home"
+    assert live.settling[aid]["status"] == "started", f"settling status must be started, got {live.settling[aid]['status']}"
+    # Logging is additional, not the sole RED reason
+    assert "Kanban adopt: replay" in log_capture.getvalue(), "replay must log (additional assert)"

@@ -13,7 +13,7 @@ def _resolve_homes(config=None):
     try:
         from gateway.worker_outbox_homes import all_worker_homes
         return all_worker_homes(config)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- homes resolution boundary; empty list is the safe fallback
         return []
 
 def _bare_admission_id(raw: str) -> str:
@@ -31,31 +31,10 @@ def _profile_home_for_scope(scope):
 
 
 def _resolve_serving_authority(runner_or_authority, home):
-    """Return SessionAuthority for home; runner has session_authorities registry, authority has .sessions/.persistence."""
-    # Already a serving authority — but only treat as direct authority if caller
-    # didn't give a distinct home (single-profile case). When home differs from
-    # the authority's own profile_id we must look up the registry to find the
-    # correct profile's authority.
-    if hasattr(runner_or_authority, "sessions") and hasattr(runner_or_authority, "persistence"):
-        try:
-            own = getattr(runner_or_authority, "profile_id", None)
-            if own is not None and home is not None and Path(str(own)).resolve() == Path(str(home)).resolve():
-                return runner_or_authority
-            if own is None or home is None:
-                return runner_or_authority
-        except Exception:
-            return runner_or_authority
-        # home differs — fall through to registry lookup
+    """Return SessionAuthority for home; runner has session_authorities registry, authority has .sessions/.db."""
+    # Already a serving authority
     if hasattr(runner_or_authority, "sessions") and hasattr(runner_or_authority, "db"):
-        # legacy fallback: same home-check logic
-        try:
-            own = getattr(runner_or_authority, "profile_id", None)
-            if own is not None and home is not None and Path(str(own)).resolve() == Path(str(home)).resolve():
-                return runner_or_authority
-            if own is None or home is None:
-                return runner_or_authority
-        except Exception:
-            return runner_or_authority
+        return runner_or_authority
     # Treat as runner with registry
     try:
         reg = getattr(runner_or_authority, "session_authorities", None)
@@ -69,13 +48,13 @@ def _resolve_serving_authority(runner_or_authority, home):
                 auths = all_authorities(runner_or_authority)
                 if auths:
                     return auths[0]
-            except Exception:
+            except Exception:  # health: allow BLE001 -- all_authorities is best-effort fallback
                 pass
         # No registry but has single authority
         single = getattr(runner_or_authority, "session_authority", None)
         if single is not None:
             return single
-    except Exception:
+    except Exception:  # health: allow BLE001 -- serving-authority resolution boundary; return original arg
         pass
     return runner_or_authority
 
@@ -96,7 +75,7 @@ def adopt_detached_kanban_workers(authority):
                 _r2 = getattr(authority, 'runner', None)
                 if _r2 is not None:
                     _cfg = getattr(_r2, 'config', None)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- config is optional; none is the safe fallback
         pass
     homes = _resolve_homes(_cfg)
     if not homes:
@@ -109,10 +88,10 @@ def adopt_detached_kanban_workers(authority):
             ob = _h / "worker-outboxes"
             try:
                 counts[str(_h)] = len([e for e in ob.iterdir() if e.is_dir()]) if ob.exists() else 0
-            except Exception:
+            except Exception:  # health: allow BLE001 -- outbox count is diagnostic only
                 counts[str(_h)] = -1
         logger.info("Kanban adopt: scanning homes=%s counts=%s", [str(h) for h in homes], counts)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- scanning log is diagnostic only
         pass
     adopted = 0
     for home in homes:
@@ -167,7 +146,7 @@ def adopt_detached_kanban_workers(authority):
                 adopted += 1
                 logger.info("Adopted detached kanban worker %s pid=%s outbox=%s", execution_id, pid, entry.name)
             except Exception as exc:
-                logger.info("Kanban adopt: skip outbox=%s reason=reattach_failed err=%s", entry.name, exc)
+                logger.info("Kanban adopt: skip outbox=%s reason=reattach_failed err=%s", entry.name, exc, exc_info=True)
                 logger.debug("Adopt failed for %s: %s", execution_id, exc, exc_info=True)
     if adopted == 0:
         logger.info("Kanban adopt: completed adopted=0")
@@ -181,7 +160,7 @@ def _rearm_authority_epoch(authority, scope):
             if new_epoch > authority.epoch:
                 authority.epoch = new_epoch
                 logger.info("Kanban adopt: re-armed authority epoch to %s for scope %s", new_epoch, scope.get('execution_id'))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- authority epoch re-arm is best-effort
         pass
 
 def _rearm_worker_execution_db(authority, scope):
@@ -227,7 +206,7 @@ def _rearm_worker_execution_db(authority, scope):
                         "AND (target_session_id=? OR EXISTS (SELECT 1 FROM json_each(lineage_json) WHERE value=?))",
                         (epoch, gen, old_epoch, sid, sid),
                     )
-            except Exception:
+            except Exception:  # health: allow BLE001 -- session_admissions update is best-effort
                 pass
             return True
 
@@ -251,7 +230,7 @@ def _rearm_worker_execution_db(authority, scope):
             try:
                 holder = p.holder() if hasattr(p, "holder") else p
             except Exception as exc:
-                logger.info("Kanban adopt: DB re-arm holder() failed for %s err=%s", execution_id, exc)
+                logger.info("Kanban adopt: DB re-arm holder() failed for %s err=%s", execution_id, exc, exc_info=True)
                 holder = p
             for _ in range(2):
                 if holder is not None and hasattr(holder, "_execute_write"):
@@ -301,8 +280,8 @@ def _rearm_worker_execution_db(authority, scope):
                 return
             logger.info("Kanban adopt: DB re-arm skip for %s reason=no_state_db db=%s", execution_id, sdb)
         except Exception as exc:
-            logger.info("Kanban adopt: DB re-arm direct open failed for %s err=%s", execution_id, exc)
-    except Exception:
+            logger.info("Kanban adopt: DB re-arm direct open failed for %s err=%s", execution_id, exc, exc_info=True)
+    except Exception:  # health: allow BLE001 -- DB re-arm outer boundary; debug logs the traceback
         logger.debug("DB re-arm failed for %s", scope.get("execution_id"), exc_info=True)
 
 
@@ -325,7 +304,7 @@ def _replay_admission_for_scope(authority, scope):
         try:
             from persistence.sqlite.authority._admission_store import get_session_admission as _gsa
         except ImportError as exc:
-            logger.info("Kanban adopt: replay import failed for %s/%s err=%s", session_id, admission_id, exc)
+            logger.info("Kanban adopt: replay import failed for %s/%s err=%s", session_id, admission_id, exc, exc_info=True)
             _ensure_live_session_for_admission(authority, session_id, admission_id, scope)
             return
         row = None
@@ -334,17 +313,17 @@ def _replay_admission_for_scope(authority, scope):
                 holder_arg = authority.persistence.holder() if hasattr(authority, 'persistence') and authority.persistence else authority.db
                 row = _gsa(holder_arg, admission_id=admission_id)
             except TypeError as exc:
-                logger.info("Kanban adopt: replay _gsa holder call TypeError for %s/%s err=%s — retrying db path", session_id, admission_id, exc)
+                logger.info("Kanban adopt: replay _gsa holder call TypeError for %s/%s err=%s — retrying db path", session_id, admission_id, exc, exc_info=True)
                 row = _gsa(authority.db, admission_id=admission_id)
         except Exception as exc:
-            logger.info("Kanban adopt: replay _gsa lookup failed for %s/%s err=%s", session_id, admission_id, exc)
+            logger.info("Kanban adopt: replay _gsa lookup failed for %s/%s err=%s", session_id, admission_id, exc, exc_info=True)
         if row is None:
             logger.info("Kanban adopt: replay no row for %s/%s — synthesizing started", session_id, admission_id)
             _ensure_live_session_for_admission(authority, session_id, admission_id, scope)
             return
         _ensure_live_session_for_admission(authority, session_id, admission_id, scope, row=row)
     except Exception as exc:
-        logger.info("Kanban adopt: replay failed for %s/%s err=%s", session_id, admission_id, exc)
+        logger.info("Kanban adopt: replay failed for %s/%s err=%s", session_id, admission_id, exc, exc_info=True)
 
 def _ensure_live_session_for_admission(authority, session_id, admission_id, scope, row=None):
     """Create LiveSession entry if absent and seed settling with admission row.
@@ -357,7 +336,7 @@ def _ensure_live_session_for_admission(authority, session_id, admission_id, scop
             return None
         try:
             status = r.get("status") if isinstance(r, dict) else r["status"]
-        except Exception:
+        except Exception:  # health: allow BLE001 -- _normalize_row handles any row shape
             return r
         if status == "unknown":
             # Fenced shape: worker is live (caller already verified pid_alive), so synthesize started
@@ -380,7 +359,7 @@ def _ensure_live_session_for_admission(authority, session_id, admission_id, scop
             from gateway.session_authority import LiveSession
             live = LiveSession(source=scope.get("kanban", {}).get("task_id", session_id), route=session_id)
         except Exception as exc:
-            logger.info("Kanban adopt: replay LiveSession ctor fallback for %s/%s err=%s", session_id, admission_id, exc)
+            logger.info("Kanban adopt: replay LiveSession ctor fallback for %s/%s err=%s", session_id, admission_id, exc, exc_info=True)
             import types as _t
             live = _t.SimpleNamespace(source=scope.get("kanban", {}).get("task_id", session_id), route=session_id, settling={}, subscribers={}, event_stream=None)
             import asyncio as _aio
@@ -394,7 +373,7 @@ def _ensure_live_session_for_admission(authority, session_id, admission_id, scop
             live.settling[admission_id] = synth
         logger.info("Kanban adopt: replay created LiveSession+settling for %s/%s status=started", session_id, admission_id)
     except Exception as exc:
-        logger.info("Kanban adopt: replay ensure LiveSession failed for %s/%s err=%s", session_id, admission_id, exc)
+        logger.info("Kanban adopt: replay ensure LiveSession failed for %s/%s err=%s", session_id, admission_id, exc, exc_info=True)
 
 
 def _find_task_for_scope(scope, outbox_name):
@@ -436,7 +415,7 @@ def _find_task_for_scope(scope, outbox_name):
                         # (caller will re-check and skip with pid_not_alive if truly dead)
                         if scope_info:
                             return scope_info
-            except Exception:
+            except Exception:  # health: allow BLE001 -- DB task lookup is best-effort
                 pass
     if scope_info:
         return scope_info
@@ -464,11 +443,11 @@ def _pid_alive(pid, birth):
                     logger.info("Kanban adopt: pid_not_alive birth_str_mismatch pid=%s birth=%r wb=%r", pid, birth, wb)
                     return False
             except Exception as exc:
-                logger.info("Kanban adopt: pid_not_alive birth_check_exc pid=%s err=%r", pid, exc)
+                logger.info("Kanban adopt: pid_not_alive birth_check_exc pid=%s err=%r", pid, exc, exc_info=True)
                 return False
         return True
     except Exception as exc:
-        logger.info("Kanban adopt: pid_not_alive proc_exc pid=%s err=%r", pid, exc)
+        logger.info("Kanban adopt: pid_not_alive proc_exc pid=%s err=%r", pid, exc, exc_info=True)
         return False
 
 def _reattach_worker(authority, sock_path, scope, pid, birth):

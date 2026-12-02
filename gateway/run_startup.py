@@ -1558,6 +1558,14 @@ class GatewayStartupMixin:
         ):
             self._schedule_update_notification_watch()
 
+    def _adopt_detached_kanban_workers_early(self) -> None:
+        try:
+            from gateway.kanban_detached_supervisor import adopt_detached_kanban_workers
+            adopt_detached_kanban_workers(self)
+        except Exception:
+            import logging as _lg
+            _lg.getLogger(__name__).debug("early detached kanban adopt failed", exc_info=True)
+
     async def _start_finish_wiring(self, connected_count: int) -> None:
         """Post-connect wiring: services, boot notifications, startup restore, recovered watchers."""
         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
@@ -1701,6 +1709,10 @@ class GatewayStartupMixin:
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
         self._startup_ownership_conflict = False
+        # F2: adopt detached kanban workers before adapter connects (not after).
+        # Authorities already exist (initialize_gateway_runtime) so boot-settlement
+        # exclusion is honored; adopt must not wait for 68 serial Telegram connects.
+        self._adopt_detached_kanban_workers_early()
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()

@@ -110,9 +110,10 @@ def _death_in_bounce_window(death_epoch: float | None = None) -> bool:
     return False
 
 # Evidence regexes for fallback classification (workers that died with generic code 1).
-_HOST_RESTART_TEXT_RE = re.compile(r"restart_wait|Gateway draining", re.I)
+_HOST_RESTART_TEXT_RE = re.compile(r"restart_wait|Gateway draining|Kanban owner silent for \d+s: Gateway (starting|draining|absent)", re.I)
 _HOST_EOF_RE = re.compile(r"worker_lost.*EOFError|managed worker lost:\s*EOFError", re.I)
 _HOST_STALL_RE = re.compile(r"worker_receipt_timeout", re.I)
+_KANBAN_OWNER_REFUSED_RE = re.compile(r"Kanban owner refused", re.I)
 _PRESTART_RE = re.compile(r"kanban_skills_unavailable", re.I)
 
 def _classify_host_evidence(error_text: str, worker_output: str = "") -> str | None:
@@ -124,6 +125,8 @@ def _classify_host_evidence(error_text: str, worker_output: str = "") -> str | N
     if _PRESTART_RE.search(hay):
         return "prestart_refusal"
     if _HOST_RESTART_TEXT_RE.search(hay):
+        return "host_restart"
+    if _KANBAN_OWNER_REFUSED_RE.search(hay) and _death_in_bounce_window():
         return "host_restart"
     if _HOST_EOF_RE.search(hay):
         # EOFError alone is ambiguous; confirm it fell inside a bounce window.

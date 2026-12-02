@@ -21,11 +21,41 @@ def _bare_admission_id(raw: str) -> str:
         return raw.split(":", 1)[1]
     return raw
 
+def _profile_home_for_scope(scope):
+    """Profile home path from scope (profile_id/home), or None for single-profile shape."""
+    for key in ("profile_id", "home"):
+        v = scope.get(key) if isinstance(scope, dict) else None
+        if isinstance(v, str) and v and Path(v).is_absolute():
+            return Path(v)
+    return None
+
+
 def _resolve_serving_authority(runner_or_authority, home):
-    """Return SessionAuthority for home; runner has session_authorities registry, authority has .sessions/.db."""
-    # Already a serving authority
+    """Return SessionAuthority for home; runner has session_authorities registry, authority has .sessions/.persistence."""
+    # Already a serving authority — but only treat as direct authority if caller
+    # didn't give a distinct home (single-profile case). When home differs from
+    # the authority's own profile_id we must look up the registry to find the
+    # correct profile's authority.
+    if hasattr(runner_or_authority, "sessions") and hasattr(runner_or_authority, "persistence"):
+        try:
+            own = getattr(runner_or_authority, "profile_id", None)
+            if own is not None and home is not None and Path(str(own)).resolve() == Path(str(home)).resolve():
+                return runner_or_authority
+            if own is None or home is None:
+                return runner_or_authority
+        except Exception:
+            return runner_or_authority
+        # home differs — fall through to registry lookup
     if hasattr(runner_or_authority, "sessions") and hasattr(runner_or_authority, "db"):
-        return runner_or_authority
+        # legacy fallback: same home-check logic
+        try:
+            own = getattr(runner_or_authority, "profile_id", None)
+            if own is not None and home is not None and Path(str(own)).resolve() == Path(str(home)).resolve():
+                return runner_or_authority
+            if own is None or home is None:
+                return runner_or_authority
+        except Exception:
+            return runner_or_authority
     # Treat as runner with registry
     try:
         reg = getattr(runner_or_authority, "session_authorities", None)
@@ -160,13 +190,17 @@ def _rearm_worker_execution_db(authority, scope):
     Anchored AFTER S-19c _rearm_authority_epoch so authority.epoch equals the worker's
     re-armed scope epoch (journal epoch 3 in drilled wedge), not the successor boot epoch.
     Fixes the stale_epoch wedge where state.db kept owner_epoch=1 vs runtime_epoch=3.
+
+    Resolves the DB from the SCOPE's profile home (scope profile_id), not get_hermes_home().
     """
     try:
         execution_id = scope.get("execution_id")
         if not execution_id:
+            logger.info("Kanban adopt: DB re-arm skip outbox=%s reason=no_execution_id", scope.get("execution_id"))
             return
         epoch = getattr(authority, "epoch", None)
         if not isinstance(epoch, int):
+            logger.info("Kanban adopt: DB re-arm skip for %s reason=no_epoch", execution_id)
             return
 
         def _write(conn):
@@ -175,10 +209,10 @@ def _rearm_worker_execution_db(authority, scope):
                 (execution_id,),
             ).fetchone()
             if row is None:
-                return
+                return False
             old_epoch = row["owner_epoch"]
             if old_epoch == epoch and row["status"] == "running":
-                return
+                return True
             conn.execute(
                 "UPDATE worker_executions SET owner_epoch=?, status='running' WHERE execution_id=?",
                 (epoch, execution_id),
@@ -195,19 +229,29 @@ def _rearm_worker_execution_db(authority, scope):
                     )
             except Exception:
                 pass
+            return True
 
-        # v5: authority holds Persistence via .persistence, not .db. Resolve either.
+        # Try authority holder path first (works at single-profile and when correct authority resolved)
         db = getattr(authority, "db", None)
         if db is not None and hasattr(db, "_execute_write"):
-            db._execute_write(_write)
-            logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
+            try:
+                updated = db._execute_write(_write)
+            except TypeError:
+                # _write returns bool, some wrappers expect no return
+                updated = None
+                db._execute_write(_write)
+            if updated is False:
+                logger.info("Kanban adopt: DB re-arm miss for %s (no row in authority DB)", execution_id)
+            else:
+                logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
             return
         p = getattr(authority, "persistence", None)
         if p is not None:
             holder = None
             try:
                 holder = p.holder() if hasattr(p, "holder") else p
-            except Exception:
+            except Exception as exc:
+                logger.info("Kanban adopt: DB re-arm holder() failed for %s err=%s", execution_id, exc)
                 holder = p
             for _ in range(2):
                 if holder is not None and hasattr(holder, "_execute_write"):
@@ -221,27 +265,43 @@ def _rearm_worker_execution_db(authority, scope):
                     continue
                 break
             if holder is not None and hasattr(holder, "_execute_write"):
-                holder._execute_write(_write)
-                logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
+                try:
+                    updated = holder._execute_write(_write)
+                except TypeError:
+                    updated = None
+                    holder._execute_write(_write)
+                if updated is False:
+                    logger.info("Kanban adopt: DB re-arm miss for %s (no row at profile home %s)", execution_id, getattr(p, 'scope', None))
+                else:
+                    logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s", epoch, execution_id)
                 return
-            # Fallback: open state.db directly
-            try:
-                import sqlite3
-                from pathlib import Path as _P
+            logger.info("Kanban adopt: DB re-arm no _execute_write on holder chain for %s holder=%s", execution_id, type(holder).__name__ if holder else None)
+        # Fallback: open state.db directly from SCOPE's profile home, not get_hermes_home()
+        try:
+            import sqlite3
+            from pathlib import Path as _P
+            ph = _profile_home_for_scope(scope)
+            if ph is not None:
+                sdb = _P(ph) / "state.db"
+            else:
                 from hermes_constants import get_hermes_home as _gh
                 sdb = _P(_gh()) / "state.db"
-                if sdb.exists():
-                    conn = sqlite3.connect(str(sdb), timeout=5)
-                    conn.row_factory = sqlite3.Row
-                    try:
-                        _write(conn)
-                        conn.commit()
-                    finally:
-                        conn.close()
-                    logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s (direct)", epoch, execution_id)
-                    return
-            except Exception:
-                pass
+            if sdb.exists():
+                conn = sqlite3.connect(str(sdb), timeout=5)
+                conn.row_factory = sqlite3.Row
+                try:
+                    updated = _write(conn)
+                    conn.commit()
+                finally:
+                    conn.close()
+                if updated is False:
+                    logger.info("Kanban adopt: DB re-arm miss for %s (no row in %s) (direct)", execution_id, sdb)
+                else:
+                    logger.info("Kanban adopt: DB re-armed owner_epoch to %s for %s (direct) db=%s", epoch, execution_id, sdb)
+                return
+            logger.info("Kanban adopt: DB re-arm skip for %s reason=no_state_db db=%s", execution_id, sdb)
+        except Exception as exc:
+            logger.info("Kanban adopt: DB re-arm direct open failed for %s err=%s", execution_id, exc)
     except Exception:
         logger.debug("DB re-arm failed for %s", scope.get("execution_id"), exc_info=True)
 
@@ -255,34 +315,36 @@ def _replay_admission_for_scope(authority, scope):
     LiveSession object is missing in the fresh authority. We pre-create it and
     seed the admission into settling so receipt returns without requiring a DB write.
     """
+    raw_aid = scope.get("admission_id") or scope.get("execution_id") if isinstance(scope, dict) else None
+    admission_id = _bare_admission_id(raw_aid) if raw_aid else None
+    session_id = scope.get("session_id") if isinstance(scope, dict) else None
+    if not admission_id or not session_id:
+        logger.info("Kanban adopt: replay skip for %s reason=missing_ids admission_id=%s session_id=%s", scope.get("execution_id") if isinstance(scope, dict) else None, admission_id, session_id)
+        return
     try:
-        raw_aid = scope.get("admission_id") or scope.get("execution_id")
-        admission_id = _bare_admission_id(raw_aid) if raw_aid else None
-        session_id = scope.get("session_id")
-        if not admission_id or not session_id:
-            return
-        # Try to fetch real row; if missing, synthesize minimal started row
         try:
             from persistence.sqlite.authority._admission_store import get_session_admission as _gsa
-        except ImportError:
-            from hermes_state_runtime import get_session_admission as _gsa
-        row = None
-        try:
-            # New API: holder-based; old API: db-based. Try both.
-            try:
-                row = _gsa(authority.persistence.holder() if hasattr(authority, 'persistence') and authority.persistence else authority.db, admission_id=admission_id)
-            except TypeError:
-                row = _gsa(authority.db, admission_id=admission_id)
-        except Exception:
-            pass
-        if row is None:
-            # Fallback: synthesize so receipt does not raise not_found
+        except ImportError as exc:
+            logger.info("Kanban adopt: replay import failed for %s/%s err=%s", session_id, admission_id, exc)
             _ensure_live_session_for_admission(authority, session_id, admission_id, scope)
             return
-        # Ensure LiveSession exists so receipt can find it
+        row = None
+        try:
+            try:
+                holder_arg = authority.persistence.holder() if hasattr(authority, 'persistence') and authority.persistence else authority.db
+                row = _gsa(holder_arg, admission_id=admission_id)
+            except TypeError as exc:
+                logger.info("Kanban adopt: replay _gsa holder call TypeError for %s/%s err=%s — retrying db path", session_id, admission_id, exc)
+                row = _gsa(authority.db, admission_id=admission_id)
+        except Exception as exc:
+            logger.info("Kanban adopt: replay _gsa lookup failed for %s/%s err=%s", session_id, admission_id, exc)
+        if row is None:
+            logger.info("Kanban adopt: replay no row for %s/%s — synthesizing started", session_id, admission_id)
+            _ensure_live_session_for_admission(authority, session_id, admission_id, scope)
+            return
         _ensure_live_session_for_admission(authority, session_id, admission_id, scope, row=row)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.info("Kanban adopt: replay failed for %s/%s err=%s", session_id, admission_id, exc)
 
 def _ensure_live_session_for_admission(authority, session_id, admission_id, scope, row=None):
     """Create LiveSession entry if absent and seed settling with admission row.
@@ -309,27 +371,30 @@ def _ensure_live_session_for_admission(authority, session_id, admission_id, scop
             live = authority.sessions[session_id]
             if normalized is not None and admission_id not in live.settling:
                 live.settling[admission_id] = normalized
+                logger.info("Kanban adopt: replay seeded settling for %s/%s status=%s", session_id, admission_id, normalized.get("status") if isinstance(normalized, dict) else "unknown")
+            elif normalized is not None:
+                logger.info("Kanban adopt: replay settling already present for %s/%s", session_id, admission_id)
             return
         # Create minimal LiveSession — same shape as authority init expects
         try:
             from gateway.session_authority import LiveSession
             live = LiveSession(source=scope.get("kanban", {}).get("task_id", session_id), route=session_id)
-        except Exception:
+        except Exception as exc:
+            logger.info("Kanban adopt: replay LiveSession ctor fallback for %s/%s err=%s", session_id, admission_id, exc)
             import types as _t
             live = _t.SimpleNamespace(source=scope.get("kanban", {}).get("task_id", session_id), route=session_id, settling={}, subscribers={}, event_stream=None)
             import asyncio as _aio
             live.mutation_lock = _aio.Lock()
             live.claim_gate = _aio.Lock()
-        # Ensure lock exists (LiveSession.__post_init__ already did)
         authority.sessions[session_id] = live
         if normalized is not None:
             live.settling[admission_id] = normalized
         else:
-            # Synthetic row for receipt path
             synth = {"admission_id": admission_id, "target_session_id": session_id, "status": "started", "generation": scope.get("generation", 0), "principal_id": "kanban_card_v1", "payload": {}}
             live.settling[admission_id] = synth
-    except Exception:
-        pass
+        logger.info("Kanban adopt: replay created LiveSession+settling for %s/%s status=started", session_id, admission_id)
+    except Exception as exc:
+        logger.info("Kanban adopt: replay ensure LiveSession failed for %s/%s err=%s", session_id, admission_id, exc)
 
 
 def _find_task_for_scope(scope, outbox_name):

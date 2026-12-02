@@ -24,6 +24,7 @@ from typing import Optional
 # ``OWNER_WAIT_S`` is the longest the owner may stay silent between answers before the worker
 # gives up (the first ``kanban.run`` answer has its own wait, ``admission_answer_budget``).
 OWNER_WAIT_S = 180.0
+OWNER_BOOT_WAIT_S = 900.0
 _TRANSIENT_OWNER_STATES = frozenset({'draining', 'starting', 'absent'})
 # In-band owner refusals that leave the attempt intact: a draining owner admits nothing new, and a
 # retired authority's successor holds the admission the next connection reads.
@@ -51,11 +52,17 @@ def admission_answer_budget():
 class _Claim:
     """What the owner has said about this attempt, carried across connections."""
     answered: float  # monotonic time of the owner's last answer
+    boot_deadline: float | None = None  # extended deadline while owner answers 'starting'
     session_id: Optional[str] = None
     admission_id: Optional[str] = None
 
     def silent_for(self):
         return time.monotonic() - self.answered
+
+    def owner_wait_s(self) -> float:
+        if self.boot_deadline is not None and time.monotonic() < self.boot_deadline:
+            return OWNER_BOOT_WAIT_S
+        return OWNER_WAIT_S
 
 
 async def run(params, board_db):
@@ -91,7 +98,19 @@ async def run(params, board_db):
         except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
             if not _restartable(exc):
                 raise
-            if claim.silent_for() >= OWNER_WAIT_S:
+            # F1: 'starting' is a live booting owner — extend to 900 s from last non-starting answer.
+            _is_starting = getattr(exc, 'state', None) == 'starting'
+            if _is_starting:
+                if claim.boot_deadline is None:
+                    claim.boot_deadline = claim.answered + OWNER_BOOT_WAIT_S
+            else:
+                # Non-starting answer (or transport loss) resets the boot window base.
+                # Only count as answered if the owner actually answered (Gateway errors have state).
+                from hermes_cli.gateway_client import GatewayUnavailableError
+                if isinstance(exc, GatewayUnavailableError) and getattr(exc, 'state', None) in _TRANSIENT_OWNER_STATES:
+                    claim.answered = time.monotonic()
+                    claim.boot_deadline = None
+            if claim.silent_for() >= claim.owner_wait_s():
                 if claim.admission_id is None and _is_drain_refusal(exc):
                     # F27: a drain refusal that never admitted the claim (no marker written,
                     # nothing about the card ran) that outlived the owner-wait (deferred drains
@@ -152,10 +171,12 @@ async def _await_receipt(client, params, board_db, claim):
     else:
         receipt = await _receipt(client, claim)
     claim.answered = time.monotonic()
+    claim.boot_deadline = None
     while receipt['status'] not in {'terminal', 'unknown'}:
         await asyncio.sleep(.2)
         receipt = await _receipt(client, claim)
         claim.answered = time.monotonic()
+        claim.boot_deadline = None
     return receipt
 
 

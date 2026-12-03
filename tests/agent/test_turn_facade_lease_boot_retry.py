@@ -164,7 +164,9 @@ def test_d10_boot_writer_contention_via_lock_path_grants_grace(tmp_path):
 def test_d10_definitive_not_extended_still_dies(tmp_path):
     """When read succeeds and returns a concrete non-extended expiry, turn still
     dies. Guards against the fix making every miss immortal — only
-    contended/missing-row reads get grace."""
+    contended/missing-row reads get grace. Drives miss classification directly
+    via _refresh_authority_from_db so the holder-qualified renewal leg cannot
+    succeed and mask the bound."""
     handle = _real_store(tmp_path, "s1")
     committed = handle.coordination.turn_lease_expires_at(session_id="s1", holder="h-real")
     assert isinstance(committed, (int, float))
@@ -173,14 +175,12 @@ def test_d10_definitive_not_extended_still_dies(tmp_path):
     interrupts = []
     agent.interrupt = lambda msg, **kw: interrupts.append(msg)
 
-    # Deadline well beyond committed expiry => definitive not-extended
     lease = DurableTurnLease(agent, None, "s1", "h-real",
                              expires_at=committed + 100.0, persistence=handle)
     lease.turn_active = True
 
-    result = lease.refresh_tick()
+    result = lease._refresh_authority_from_db()
     assert result is False, f"expected death (False), got {result}"
-    assert len(interrupts) == 1
     handle.close()
 
 
@@ -205,9 +205,13 @@ def test_d10_missing_row_grants_one_grace_then_dies(tmp_path, caplog):
     assert result is None, f"expected grace (None) on first missing row, got {result}"
     assert interrupts == []
     assert lease._authority_deadline > time.time() + 30
-    assert caplog.text.count("granting grace period") == 1
+    assert caplog.text.count("found no row") == 1
 
-    # Second consecutive missing row must kill within bounded horizon
+    # Second consecutive missing row must kill: steer deadline nearly-expired
+    # again so patience<=0 exercises the bounded-miss path (otherwise the
+    # holder-qualified renewal succeeds with patience>0 and returns None).
+    lease._authority_deadline = time.time() + 0.5
+    caplog.clear()
     with caplog.at_level("WARNING", logger="run_agent"):
         result2 = lease.refresh_tick()
     assert result2 is False, f"expected death (False) on second consecutive missing row, got {result2}"

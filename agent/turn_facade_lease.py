@@ -335,11 +335,16 @@ class DurableTurnLease:
                                 logger.debug("lease authority re-read via _read_one failed", exc_info=True)
                                 return None
                     else:
-                        # r58: no reader available (e.g. RuntimeSessionStore) — cannot prove a row
-                        # exists elsewhere; treat as definitive miss so a frozen row still dies
-                        # instead of looping on perpetual grace
-                        self._consecutive_missing_row_graces = 0
-                        return False
+                        # r59: readerless shape — but if a prior read raised StoreContention,
+                        # that contention is pending (did_read=False, read_contention=True);
+                        # do NOT conflate it with definitive miss; let the bounded-retry
+                        # block below handle it (r54 contention grace). Genuinely
+                        # readerless + no contention -> definitive miss (frozen row).
+                        if read_contention:
+                            pass
+                        else:
+                            self._consecutive_missing_row_graces = 0
+                            return False
                 if read_contention:
                     # Boot writer still holds the lock — bounded retry, no storm
                     if read_attempts < max_read_attempts:

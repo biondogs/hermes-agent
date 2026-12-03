@@ -51,7 +51,19 @@ class WorkerPersistenceError(RuntimeError):
 
 # A gateway gap (restart, stall) is ridden out for this long before the turn gives up as host loss.
 WORKER_PERSIST_RETRY_BUDGET_S = 180
+WORKER_PERSIST_BOOT_RETRY_BUDGET_S = 900
 _RETRYABLE_PERSISTENCE_ERRORS = frozenset({'worker_receipt_timeout', 'owner_unavailable'})
+
+
+def _is_starting_persistence_error(exc) -> bool:
+    if getattr(exc, "state", None) == "starting":
+        return True
+    msg = str(exc).lower()
+    if "starting" in msg or "gateway_not_ready" in msg or "not_ready" in msg:
+        return True
+    if "1013" in str(exc):
+        return True
+    return False
 
 
 def _is_retryable_persistence_error(exc):
@@ -63,8 +75,9 @@ def _is_retryable_persistence_error(exc):
     msg = str(exc)
     if msg in _RETRYABLE_PERSISTENCE_ERRORS:
         return True
-    # Gateway restart surfaces as ws 1012 "service restart" / "received 1012" — retryable gap.
     if '1012' in msg or 'service restart' in msg.lower():
+        return True
+    if _is_starting_persistence_error(exc):
         return True
     return False
 
@@ -356,6 +369,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         with self.lock:
             results = []
             deadline = time.monotonic() + WORKER_PERSIST_RETRY_BUDGET_S
+            boot_deadline = None
             delay = 0.5
             try:
                 while self.journal['pending']:
@@ -365,8 +379,10 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     except Exception as exc:
                         if not _is_retryable_persistence_error(exc):
                             raise
-                        # The entry stays pending and is resent unchanged: the owner dedups on sequence.
-                        remaining = deadline - time.monotonic()
+                        if _is_starting_persistence_error(exc) and boot_deadline is None:
+                            boot_deadline = deadline - WORKER_PERSIST_RETRY_BUDGET_S + WORKER_PERSIST_BOOT_RETRY_BUDGET_S
+                        effective_deadline = boot_deadline if boot_deadline is not None else deadline
+                        remaining = effective_deadline - time.monotonic()
                         if remaining <= 0:
                             raise WorkerPersistenceError('host_lost') from exc
                         time.sleep(min(remaining, delay * random.uniform(0.5, 1.5)))

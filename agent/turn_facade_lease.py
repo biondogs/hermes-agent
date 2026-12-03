@@ -113,6 +113,8 @@ class DurableTurnLease:
         self._authority_deadline = time.time() + LEASE_TTL_SECONDS if expires_at is None else expires_at
         self.stop = threading.Event()
         self.refresh_interval = float(getattr(agent, "_session_turn_lease_refresh_interval", 60.0))
+        # r58: bound consecutive missing-row grace so a genuinely frozen row still dies
+        self._consecutive_missing_row_graces = 0
         self._lock = threading.Lock()
         self.turn_active = False
         self.interrupt_message: Optional[str] = None
@@ -333,7 +335,11 @@ class DurableTurnLease:
                                 logger.debug("lease authority re-read via _read_one failed", exc_info=True)
                                 return None
                     else:
-                        did_read = True  # no reader available — definitive miss
+                        # r58: no reader available (e.g. RuntimeSessionStore) — cannot prove a row
+                        # exists elsewhere; treat as definitive miss so a frozen row still dies
+                        # instead of looping on perpetual grace
+                        self._consecutive_missing_row_graces = 0
+                        return False
                 if read_contention:
                     # Boot writer still holds the lock — bounded retry, no storm
                     if read_attempts < max_read_attempts:
@@ -350,12 +356,24 @@ class DurableTurnLease:
                 # the worker's key walk resolves B → SELECT returns no row
                 # with NO exception; misclassifying None as False kills the
                 # turn even though the committed row IS extended under A).
+                # r58: bound consecutive missing-row graces so a frozen row dies
                 if isinstance(expires_at, (int, float)) and expires_at > self._authority_deadline + 1.0:
+                    self._consecutive_missing_row_graces = 0
                     self._authority_deadline = float(expires_at) - _REFRESH_EXPIRY_MARGIN_S
                     logger.info("Session turn lease authority extended from DB: %s -> %.1f",
                                 self._current_session_id(), self._authority_deadline)
                     return True
                 if expires_at is None:
+                    # Real reader returned no row (key divergence) — one-tick grace, then death
+                    if getattr(self, '_consecutive_missing_row_graces', 0) >= 1:
+                        logger.warning(
+                            "Session turn lease authority re-read still no row for %s/%s; deadline exhausted (%.1f): %s",
+                            self._current_session_id(), self.holder, self._authority_deadline,
+                            self._current_session_id(),
+                        )
+                        self._consecutive_missing_row_graces = 0
+                        return False
+                    self._consecutive_missing_row_graces = getattr(self, '_consecutive_missing_row_graces', 0) + 1
                     logger.warning(
                         "Session turn lease authority re-read found no row for %s/%s; "
                         "granting grace period (deadline %.1f): %s",
@@ -363,6 +381,7 @@ class DurableTurnLease:
                         self._current_session_id(),
                     )
                     return None
+                self._consecutive_missing_row_graces = 0
                 return False
             except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
                 logger.debug("lease authority re-read outer failed", exc_info=True)
@@ -437,6 +456,7 @@ class DurableTurnLease:
                 )
             ):
                 self._authority_deadline = started + LEASE_TTL_SECONDS
+                self._consecutive_missing_row_graces = 0
                 return None
             if self.stop.is_set():
                 return False

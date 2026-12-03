@@ -162,9 +162,30 @@ def test_d10_boot_writer_contention_via_lock_path_grants_grace(tmp_path):
 
 
 def test_d10_definitive_not_extended_still_dies(tmp_path):
-    """When read succeeds and row is definitively not extended, turn still
-    dies. Guards against the fix making every contention-suspect path
-    immortal — only lock-contended reads get grace."""
+    """When read succeeds and returns a concrete non-extended expiry, turn still
+    dies. Guards against the fix making every miss immortal — only
+    contended/missing-row reads get grace."""
+    handle = _real_store(tmp_path, "s1")
+    committed = handle.coordination.turn_lease_expires_at(session_id="s1", holder="h-real")
+    assert isinstance(committed, (int, float))
+
+    agent = _wired_agent("s1")
+    interrupts = []
+    agent.interrupt = lambda msg, **kw: interrupts.append(msg)
+
+    # Deadline well beyond committed expiry => definitive not-extended
+    lease = DurableTurnLease(agent, None, "s1", "h-real",
+                             expires_at=committed + 100.0, persistence=handle)
+    lease.turn_active = True
+
+    result = lease.refresh_tick()
+    assert result is False, f"expected death (False), got {result}"
+    assert len(interrupts) == 1
+    handle.close()
+
+
+def test_d10_missing_row_grants_one_grace_then_dies(tmp_path, caplog):
+    """Real-reader missing row (key divergence, r57) → one grace, then bounded death."""
     handle = _real_store(tmp_path, "s1")
 
     agent = _wired_agent("s1")
@@ -175,17 +196,21 @@ def test_d10_definitive_not_extended_still_dies(tmp_path):
                              expires_at=time.time() + 1.0, persistence=handle)
     lease.turn_active = True
 
-    # Make expires_at return None (row gone / different holder) — definitive miss
+    # Real reader returns None (no row) — key divergence
     mock_persist = _mock_coordination(handle, expires_fn=lambda *, session_id, holder: None)
-    # Need db fallback to also miss: provide a db that returns None
-    mock_db = MagicMock()
-    mock_db.session_turn_lease_expires_at = MagicMock(return_value=None)
-    mock_db._read_one = MagicMock(return_value=None)
     lease.persistence = mock_persist
-    lease.db = mock_db
 
-    result = lease.refresh_tick()
-    assert result is False, f"expected death (False), got {result}"
+    with caplog.at_level("WARNING", logger="run_agent"):
+        result = lease.refresh_tick()
+    assert result is None, f"expected grace (None) on first missing row, got {result}"
+    assert interrupts == []
+    assert lease._authority_deadline > time.time() + 30
+    assert caplog.text.count("granting grace period") == 1
+
+    # Second consecutive missing row must kill within bounded horizon
+    with caplog.at_level("WARNING", logger="run_agent"):
+        result2 = lease.refresh_tick()
+    assert result2 is False, f"expected death (False) on second consecutive missing row, got {result2}"
     assert len(interrupts) == 1
     handle.close()
 

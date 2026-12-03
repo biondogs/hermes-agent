@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     runtime_generation INTEGER NOT NULL DEFAULT 0,
     source TEXT NOT NULL DEFAULT '',
     parent_session_id TEXT,
+    model_config TEXT,
     end_reason TEXT
 );
 """

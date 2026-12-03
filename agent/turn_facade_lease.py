@@ -583,7 +583,7 @@ class DurableTurnLease:
             return _session_turn_lease_key_on_raw_conn(conn, self._current_session_id())
         except Exception:
             logger.debug("lease alt: conversation key walk failed", exc_info=True)
-            return None
+            return self._current_session_id() or None
 
     def _stop_on_exhausted_authority(self) -> bool:
         """State.db stayed locked until no renewal can land before the row expires: stop now.

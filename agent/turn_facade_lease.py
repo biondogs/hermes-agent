@@ -198,8 +198,54 @@ class DurableTurnLease:
             if agent._execution_thread_id is not None:
                 _set_interrupt(False, agent._execution_thread_id)
 
+    def _refresh_authority_from_db(self) -> bool:
+        """Re-read the committed expiry from the DB; if it is meaningfully later
+        than our local deadline (e.g. gateway refreshed it during a second adopt
+        inside the starvation window), adopt it. Returns True when the deadline
+        was extended. D10: forced double-restart with contended DB — the second
+        adopt re-arms owner_epoch but the renewal was already starved; without
+        this check the turn dies session_turn_lease_lost even though the row is
+        still held."""
+        try:
+            persistence = getattr(self, 'persistence', None)
+            expires_at = None
+            if persistence is not None and hasattr(persistence, 'coordination'):
+                try:
+                    expires_at = persistence.coordination.turn_lease_expires_at(
+                        session_id=self._current_session_id(), holder=self.holder)
+                except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
+                    logger.debug("lease authority re-read via coordination failed", exc_info=True)
+            if expires_at is None:
+                db = getattr(self, 'db', None)
+                reader = getattr(db, 'session_turn_lease_expires_at', None) if db is not None else None
+                if callable(reader):
+                    try:
+                        expires_at = reader(self._current_session_id(), self.holder)
+                    except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
+                        logger.debug("lease authority re-read via db reader failed", exc_info=True)
+                elif db is not None and hasattr(db, '_read_one'):
+                    try:
+                        row = db._read_one(
+                            "SELECT expires_at FROM session_turn_leases WHERE holder = ?",
+                            (self.holder,))
+                        if row is not None:
+                            expires_at = float(row[0] if not hasattr(row, 'keys') else row['expires_at'])
+                    except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
+                        logger.debug("lease authority re-read via _read_one failed", exc_info=True)
+            if isinstance(expires_at, (int, float)) and expires_at > self._authority_deadline + 1.0:
+                # The row was refreshed (gateway adopt re-arm) — adopt the later deadline
+                self._authority_deadline = float(expires_at) - _REFRESH_EXPIRY_MARGIN_S
+                logger.info("Session turn lease authority extended from DB: %s -> %.1f",
+                            self._current_session_id(), self._authority_deadline)
+                return True
+        except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
+            logger.debug("lease authority re-read outer failed", exc_info=True)
+        return False
+
     def _stop_on_exhausted_authority(self) -> bool:
         """State.db stayed locked until no renewal can land before the row expires: stop now."""
+        if self._refresh_authority_from_db():
+            return None  # type: ignore[return-value]  # deadline extended — retry next tick
         logger.warning("Session turn lease refresh stayed locked through its lifetime: %s", self._current_session_id())
         self._interrupt_turn("Session turn lease could not be refreshed; stopping to protect the transcript.")
         return False
@@ -298,6 +344,12 @@ class DurableTurnLease:
                 # The scheduler will not try again until one interval from now. If that attempt
                 # could not finish before the row expiry, stop before a successor can claim it.
                 if time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S >= self._authority_deadline:
+                    if self._refresh_authority_from_db():
+                        logger.warning(
+                            "Session turn lease refresh hit a SQLite lock; will retry (deadline extended from DB): %s",
+                            self._current_session_id(),
+                        )
+                        return None
                     return self._stop_on_exhausted_authority()
                 logger.warning(
                     "Session turn lease refresh hit a SQLite lock; will retry: %s",

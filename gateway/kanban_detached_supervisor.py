@@ -257,15 +257,61 @@ def _rearm_worker_execution_db(authority, scope):
                 pass
             return True
 
+        def _refresh_turn_lease(conn):
+            """Refresh session_turn_leases for the adopted session's conversation.
+            D10: forced double-restart starves the worker's direct state.db lease
+            renewal across the second boot; the adopt re-arms owner_epoch but not
+            the lease, so the worker still dies session_turn_lease_lost. Extending
+            the lease here gives the worker's next tick a live row."""
+            try:
+                import time as _t
+                sid = scope.get("session_id")
+                if not sid:
+                    return
+                # Resolve conversation key the same way the lease was acquired
+                conv_key = sid
+                try:
+                    row = conn.execute(
+                        "SELECT id, parent_session_id, end_reason FROM sessions WHERE id = ?", (sid,)).fetchone()
+                    if row is not None:
+                        cur = dict(row) if hasattr(row, "keys") else {"id": row[0], "parent_session_id": row[1], "end_reason": row[2]}
+                        seen = {sid}
+                        while cur and cur.get("parent_session_id") and cur["parent_session_id"] not in seen:
+                            prow = conn.execute(
+                                "SELECT id, parent_session_id, end_reason FROM sessions WHERE id = ?",
+                                (cur["parent_session_id"],)).fetchone()
+                            if prow is None:
+                                break
+                            parent = dict(prow) if hasattr(prow, "keys") else {"id": prow[0], "parent_session_id": prow[1], "end_reason": prow[2]}
+                            if parent.get("end_reason") != "compression":
+                                break
+                            seen.add(parent["id"])
+                            cur = parent
+                        conv_key = str(cur.get("id") or sid)
+                except Exception:  # health: allow BLE001 -- lease key walk is best-effort; raw id is the safe fallback
+                    logger.debug("Kanban adopt: lease key walk failed for %s", execution_id, exc_info=True)
+                new_exp = _t.time() + 300.0
+                rc = conn.execute(
+                    "UPDATE session_turn_leases SET expires_at = ? WHERE conversation_id = ?", (new_exp, conv_key)).rowcount
+                if rc:
+                    logger.info("Kanban adopt: turn lease refreshed for %s conv=%s exp=%.1f", sid, conv_key, new_exp)
+            except Exception as exc:  # health: allow BLE001 -- turn lease refresh is best-effort adjunct to the re-arm
+                logger.debug("Kanban adopt: turn lease refresh failed for %s: %s", execution_id, exc)
+
+        def _write_with_lease(conn):
+            ok = _write(conn)
+            _refresh_turn_lease(conn)
+            return ok
+
         # Try authority holder path first (works at single-profile and when correct authority resolved)
         db = getattr(authority, "db", None)
         if db is not None and hasattr(db, "_execute_write"):
             try:
-                updated = db._execute_write(_write)
+                updated = db._execute_write(_write_with_lease)
             except TypeError:
                 # _write returns bool, some wrappers expect no return
                 updated = None
-                db._execute_write(_write)
+                db._execute_write(_write_with_lease)
             if updated is False:
                 logger.info("Kanban adopt: DB re-arm miss for %s (no row in authority DB)", execution_id)
             else:
@@ -292,10 +338,10 @@ def _rearm_worker_execution_db(authority, scope):
                 break
             if holder is not None and hasattr(holder, "_execute_write"):
                 try:
-                    updated = holder._execute_write(_write)
+                    updated = holder._execute_write(_write_with_lease)
                 except TypeError:
                     updated = None
-                    holder._execute_write(_write)
+                    holder._execute_write(_write_with_lease)
                 if updated is False:
                     logger.info("Kanban adopt: DB re-arm miss for %s (no row at profile home %s)", execution_id, getattr(p, 'scope', None))
                 else:
@@ -316,7 +362,7 @@ def _rearm_worker_execution_db(authority, scope):
                 conn = sqlite3.connect(str(sdb), timeout=5)
                 conn.row_factory = sqlite3.Row
                 try:
-                    updated = _write(conn)
+                    updated = _write_with_lease(conn)
                     conn.commit()
                 finally:
                     conn.close()

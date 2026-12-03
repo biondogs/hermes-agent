@@ -118,7 +118,7 @@ def _try_adopt_outbox(authority, home, entry):
         return False
     try:
         scope = json.loads(scope_path.read_text())
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- per-outbox scope read is best-effort: bad outbox must not kill the sweep
         logger.info("Kanban adopt: skip outbox=%s reason=scope_read_failed err=%s", entry.name, exc)
         return False
     from gateway.worker_outbox_homes import control_socket_path_for_scope as _csp
@@ -153,7 +153,7 @@ def _try_adopt_outbox(authority, home, entry):
         _replay_admission_for_scope(serving, scope)
         logger.info("Adopted detached kanban worker %s pid=%s outbox=%s", execution_id, pid, entry.name)
         return True
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- adopt is a per-outbox boundary: one bad outbox must not kill the sweep
         logger.info("Kanban adopt: skip outbox=%s reason=reattach_failed err=%s", entry.name, exc, exc_info=True)
         logger.debug("Adopt failed for %s: %s", execution_id, exc, exc_info=True)
         return False

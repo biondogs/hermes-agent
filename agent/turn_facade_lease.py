@@ -198,54 +198,128 @@ class DurableTurnLease:
             if agent._execution_thread_id is not None:
                 _set_interrupt(False, agent._execution_thread_id)
 
-    def _refresh_authority_from_db(self) -> bool:
+    def _refresh_authority_from_db(self):  # type: ignore[no-untyped-def]  # tri-state: True=extended, False=not-extended, None=unknown(contention)
         """Re-read the committed expiry from the DB; if it is meaningfully later
         than our local deadline (e.g. gateway refreshed it during a second adopt
         inside the starvation window), adopt it. Returns True when the deadline
-        was extended. D10: forced double-restart with contended DB — the second
-        adopt re-arms owner_epoch but the renewal was already starved; without
-        this check the turn dies session_turn_lease_lost even though the row is
-        still held."""
-        try:
-            persistence = getattr(self, 'persistence', None)
-            expires_at = None
-            if persistence is not None and hasattr(persistence, 'coordination'):
-                try:
-                    expires_at = persistence.coordination.turn_lease_expires_at(
-                        session_id=self._current_session_id(), holder=self.holder)
-                except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
-                    logger.debug("lease authority re-read via coordination failed", exc_info=True)
-            if expires_at is None:
-                db = getattr(self, 'db', None)
-                reader = getattr(db, 'session_turn_lease_expires_at', None) if db is not None else None
-                if callable(reader):
+        was extended, False when the row was read and is not later, None when
+        the read itself was lock-contended (unknown — the gateway may have
+        extended the row but we could not see it). D10 r54: forced
+        double-restart — the completer gateway's boot holds the profile-home
+        state.db write lock (authority init + slow serial platform connects)
+        across the second adopt's boot-transition window; both the turn's
+        UPDATE and this authority re-read can hit StoreContention/SQLITE_BUSY.
+        A blind single-attempt read that conflates contention with
+        \"not extended\" kills the turn even though the row was extended."""
+        # Boot-transition lock holder (N-R51.3): the completer gateway's boot
+        # sequence on the canonical profile-home state.db — it writes
+        # session_admissions/worker_executions/authority state and then
+        # serially connects ~64 platform adapters (~4.3 s each), holding the
+        # write lock intermittently across the whole boot window.
+        from storage_errors import is_lock_contention as _is_contended  # local import: storage_errors is not importable at module top in some test shims
+        had_contention = False
+        read_attempts = 0
+        max_read_attempts = 3
+        while read_attempts < max_read_attempts:
+            read_attempts += 1
+            try:
+                persistence = getattr(self, 'persistence', None)
+                expires_at = None  # type: ignore[assignment]
+                did_read = False
+                read_contention = False
+                if persistence is not None and hasattr(persistence, 'coordination'):
                     try:
-                        expires_at = reader(self._current_session_id(), self.holder)
-                    except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
-                        logger.debug("lease authority re-read via db reader failed", exc_info=True)
-                elif db is not None and hasattr(db, '_read_one'):
-                    try:
-                        row = db._read_one(
-                            "SELECT expires_at FROM session_turn_leases WHERE holder = ?",
-                            (self.holder,))
-                        if row is not None:
-                            expires_at = float(row[0] if not hasattr(row, 'keys') else row['expires_at'])
-                    except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
-                        logger.debug("lease authority re-read via _read_one failed", exc_info=True)
-            if isinstance(expires_at, (int, float)) and expires_at > self._authority_deadline + 1.0:
-                # The row was refreshed (gateway adopt re-arm) — adopt the later deadline
-                self._authority_deadline = float(expires_at) - _REFRESH_EXPIRY_MARGIN_S
-                logger.info("Session turn lease authority extended from DB: %s -> %.1f",
-                            self._current_session_id(), self._authority_deadline)
-                return True
-        except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
-            logger.debug("lease authority re-read outer failed", exc_info=True)
+                        expires_at = persistence.coordination.turn_lease_expires_at(
+                            session_id=self._current_session_id(), holder=self.holder)
+                        did_read = True
+                    except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried, other failures fall through
+                        if _is_contended(exc):
+                            read_contention = True
+                            had_contention = True
+                        else:
+                            logger.debug("lease authority re-read via coordination failed", exc_info=True)
+                            did_read = True  # non-contention failure — row state is definitive (not extended)
+                if not did_read:
+                    # No persistence or coordination read produced a definitive answer; try db reader
+                    db = getattr(self, 'db', None)
+                    reader = getattr(db, 'session_turn_lease_expires_at', None) if db is not None else None
+                    if callable(reader):
+                        try:
+                            expires_at = reader(self._current_session_id(), self.holder)
+                            did_read = True
+                        except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried
+                            if _is_contended(exc):
+                                read_contention = True
+                                had_contention = True
+                            else:
+                                logger.debug("lease authority re-read via db reader failed", exc_info=True)
+                                did_read = True
+                    elif db is not None and hasattr(db, '_read_one'):
+                        try:
+                            row = db._read_one(
+                                "SELECT expires_at FROM session_turn_leases WHERE holder = ?",
+                                (self.holder,))
+                            if row is not None:
+                                expires_at = float(row[0] if not hasattr(row, 'keys') else row['expires_at'])
+                            did_read = True
+                        except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried
+                            if _is_contended(exc):
+                                read_contention = True
+                                had_contention = True
+                            else:
+                                logger.debug("lease authority re-read via _read_one failed", exc_info=True)
+                                did_read = True
+                    else:
+                        did_read = True  # no reader available — definitive miss
+                if read_contention:
+                    # Boot writer still holds the lock — bounded retry, no storm
+                    if read_attempts < max_read_attempts:
+                        time.sleep(0.2 * read_attempts)
+                        continue
+                    logger.warning(
+                        "lease authority re-read contended after %d attempts (boot writer holds state.db): %s",
+                        read_attempts, self._current_session_id(),
+                    )
+                    return None
+                # Definitive read (success or non-contention failure) — evaluate
+                if isinstance(expires_at, (int, float)) and expires_at > self._authority_deadline + 1.0:
+                    self._authority_deadline = float(expires_at) - _REFRESH_EXPIRY_MARGIN_S
+                    logger.info("Session turn lease authority extended from DB: %s -> %.1f",
+                                self._current_session_id(), self._authority_deadline)
+                    return True
+                return False
+            except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
+                logger.debug("lease authority re-read outer failed", exc_info=True)
+                return False
+        if had_contention:
+            return None
         return False
 
     def _stop_on_exhausted_authority(self) -> bool:
-        """State.db stayed locked until no renewal can land before the row expires: stop now."""
-        if self._refresh_authority_from_db():
+        """State.db stayed locked until no renewal can land before the row expires: stop now.
+
+        If the authority re-read was itself lock-contended (boot-transition
+        writer — the completer gateway's profile-home state.db boot — still
+        holds the write lock), we cannot know whether the gateway extended the
+        row. Grant one bounded grace interval instead of killing the turn; the
+        next tick will re-check. Without this, the turn dies at
+        completer-adopt-T+7s even though the gateway already extended the lease
+        in the same DB (r53 D10). Bounded: the grace is one refresh interval,
+        not a storm; if contention persists beyond it the turn still dies.
+        """
+        result = self._refresh_authority_from_db()
+        if result is True:
             return None  # type: ignore[return-value]  # deadline extended — retry next tick
+        if result is None:
+            # Read was contended — unknown whether gateway extended the row.
+            # Grant one grace period (one tick) to outlive the boot window.
+            self._authority_deadline = time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S
+            logger.warning(
+                "Session turn lease authority re-read contended (boot writer holds state.db); "
+                "granting grace period to %s (deadline %.1f): %s",
+                self.refresh_interval, self._authority_deadline, self._current_session_id(),
+            )
+            return None  # type: ignore[return-value]
         logger.warning("Session turn lease refresh stayed locked through its lifetime: %s", self._current_session_id())
         self._interrupt_turn("Session turn lease could not be refreshed; stopping to protect the transcript.")
         return False
@@ -344,10 +418,22 @@ class DurableTurnLease:
                 # The scheduler will not try again until one interval from now. If that attempt
                 # could not finish before the row expiry, stop before a successor can claim it.
                 if time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S >= self._authority_deadline:
-                    if self._refresh_authority_from_db():
+                    _recheck = self._refresh_authority_from_db()
+                    if _recheck is True:
                         logger.warning(
                             "Session turn lease refresh hit a SQLite lock; will retry (deadline extended from DB): %s",
                             self._current_session_id(),
+                        )
+                        return None
+                    if _recheck is None:
+                        # Boot writer still holds state.db — authority re-read
+                        # itself contended; grant grace directly instead of
+                        # re-reading inside _stop_on_exhausted_authority.
+                        self._authority_deadline = time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S
+                        logger.warning(
+                            "Session turn lease refresh hit a SQLite lock and authority re-read contended "
+                            "(boot writer holds state.db); granting grace period (deadline %.1f): %s",
+                            self._authority_deadline, self._current_session_id(),
                         )
                         return None
                     return self._stop_on_exhausted_authority()

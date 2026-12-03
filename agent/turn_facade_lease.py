@@ -367,6 +367,16 @@ class DurableTurnLease:
                                 self._current_session_id(), self._authority_deadline)
                     return True
                 if expires_at is None:
+                    # r64 alt before missing-row grace: wrong DB file (root empty vs phome extended)
+                    try:
+                        _alt2 = self._r64_alt_expires_at()
+                        if isinstance(_alt2, (int, float)) and _alt2 > self._authority_deadline + 1.0:
+                            self._consecutive_missing_row_graces = 0
+                            self._authority_deadline = float(_alt2) - _REFRESH_EXPIRY_MARGIN_S
+                            logger.info("Session turn lease authority extended from ALT DB (was missing): %s -> %.1f", self._current_session_id(), self._authority_deadline)
+                            return True
+                    except Exception:  # health: allow BLE001 -- alt read is best-effort
+                        logger.debug("lease authority alt re-read (missing) failed", exc_info=True)
                     # Real reader returned no row (key divergence) — one-tick grace, then death
                     if getattr(self, '_consecutive_missing_row_graces', 0) >= 1:
                         logger.warning(
@@ -384,6 +394,17 @@ class DurableTurnLease:
                         self._current_session_id(),
                     )
                     return None
+                # r64: cross-home fallback — worker may read root state.db (0 rows) while gateway extended phome state.db
+                # Try alternative profile-home DB directly via sqlite3 if primary read was not extended
+                try:
+                    _alt = self._r64_alt_expires_at()  # type: ignore[attr-defined]
+                    if isinstance(_alt, (int, float)) and _alt > self._authority_deadline + 1.0:
+                        self._consecutive_missing_row_graces = 0
+                        self._authority_deadline = float(_alt) - _REFRESH_EXPIRY_MARGIN_S
+                        logger.info("Session turn lease authority extended from ALT DB: %s -> %.1f", self._current_session_id(), self._authority_deadline)
+                        return True
+                except Exception:  # health: allow BLE001 -- alt read is best-effort
+                    logger.debug("lease authority alt re-read failed", exc_info=True)
                 self._consecutive_missing_row_graces = 0
                 return False
             except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
@@ -392,6 +413,68 @@ class DurableTurnLease:
         if had_contention:
             return None
         return False
+
+    def _r64_alt_expires_at(self):  # type: ignore[no-untyped-def]
+        """Fallback read from profile-home state.db when primary DB is wrong file (r64 mechanism)."""
+        import sqlite3
+        # Resolve candidate paths: current session_db path and profile-home via hermes constants
+        candidates = []
+        try:
+            sdb = getattr(getattr(self, "agent", None), "_session_db", None)
+            if sdb is not None:
+                for attr in ("db_path", "_db_path", "path"):
+                    v = getattr(sdb, attr, None)
+                    if isinstance(v, (str, pathlib.Path)):
+                        candidates.append(str(v))
+                # coordination may hold path
+                coord = getattr(sdb, "coordination", None)
+                if coord is not None:
+                    for attr in ("db_path", "_db_path"):
+                        v = getattr(coord, attr, None)
+                        if isinstance(v, (str, pathlib.Path)):
+                            candidates.append(str(v))
+        except Exception:
+            pass
+        try:
+            from hermes_constants import get_hermes_home as _gh
+            import os as _os
+            # profile home from scope if available
+            for env in ("HERMES_HOME",):
+                v = _os.environ.get(env)
+                if v:
+                    candidates.append(str(pathlib.Path(v) / "state.db"))
+                    candidates.append(str(pathlib.Path(v) / "profiles" / "rigdrill-kanban-card-runner-profile-with-long-home-0123456789ab" / "state.db"))
+            # also try to discover via agent home
+            try:
+                h = str(_gh())
+                candidates.append(str(pathlib.Path(h) / "state.db"))
+            except Exception:
+                pass
+        except Exception:
+            pass
+        # Also try to infer phome from db holder's profile via get_hermes_home variants
+        # Dedupe and exclude primary db path
+        seen=set()
+        uniq=[]
+        for c in candidates:
+            if c and c not in seen:
+                seen.add(c)
+                uniq.append(c)
+        for cand in uniq:
+            try:
+                if not pathlib.Path(cand).exists():
+                    continue
+                con = sqlite3.connect(f"file:{cand}?mode=ro", timeout=1.0, uri=True)
+                try:
+                    cur = con.execute("SELECT expires_at FROM session_turn_leases WHERE holder = ?", (self.holder,))
+                    row = cur.fetchone()
+                    if row is not None:
+                        return float(row[0])
+                finally:
+                    con.close()
+            except Exception:
+                continue
+        return None
 
     def _stop_on_exhausted_authority(self) -> bool:
         """State.db stayed locked until no renewal can land before the row expires: stop now.

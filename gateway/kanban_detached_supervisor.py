@@ -137,6 +137,9 @@ def adopt_detached_kanban_workers(authority):
             try:
                 # resolve per-home serving authority (runner facade vs direct authority)
                 serving = _resolve_serving_authority(authority, home)
+                if _is_already_adopted(serving, scope):
+                    logger.info("Kanban adopt: skip outbox=%s reason=already_adopted execution_id=%s", entry.name, execution_id)
+                    continue
                 _reattach_worker(serving, str(sock_path), scope, pid, birth)
                 # S-19c: re-arm serving authority epoch for adopted admission
                 _rearm_authority_epoch(serving, scope)
@@ -151,6 +154,41 @@ def adopt_detached_kanban_workers(authority):
     if adopted == 0:
         logger.info("Kanban adopt: completed adopted=0")
     return adopted
+
+def _is_already_adopted(authority, scope):
+    """True if this scope's worker is already live-adopted in this authority.
+
+    The periodic rescan must be idempotent: re-adopting an already-adopted
+    LIVE worker replaces its ManagedWorker handle and re-arms the DB, which
+    invalidates the worker's in-flight scope token (stale_epoch on every
+    subsequent persist — both lease ticks and append_message).  Skipping
+    avoids the wedge; a genuinely dead worker (pid gone) is not considered
+    adopted and will be re-adopted normally.
+    """
+    try:
+        workers = getattr(authority, "_managed_workers", None)
+        if not workers:
+            return False
+        execution_id = scope.get("execution_id")
+        session_id = scope.get("session_id")
+        for key in (session_id, execution_id):
+            if key and key in workers:
+                handle = workers[key]
+                proc = getattr(handle, "process", None)
+                if proc is not None and hasattr(proc, "poll"):
+                    try:
+                        if proc.poll() is None:
+                            return True
+                    except Exception:
+                        pass
+                # No poll or poll failed — check control_socket liveness instead
+                cs = getattr(handle, "control_socket", None)
+                if cs is not None:
+                    return True
+        return False
+    except Exception:
+        return False
+
 
 def _rearm_authority_epoch(authority, scope):
     """S-19c: re-arm serving authority epoch for adopted admission so post-adopt persists succeed."""

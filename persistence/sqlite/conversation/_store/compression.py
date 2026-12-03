@@ -10,7 +10,7 @@ from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _sql_json_extract
 from persistence.sqlite.conversation._store.core import _session_row_dict
-from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
+from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _is_fork_child_dict, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _non_continuation_child_sql, _sql_session_last_active,
 )
@@ -622,8 +622,17 @@ def _session_turn_lease_key_on_conn(holder: StoreHolder, conn, session_id: str) 
     the connection of the lease INSERT/UPDATE/DELETE: a failed lookup must not yield a
     child id the write then persists. Markers bind to ``parent_session_id``. Lock
     errors propagate so ``_execute_write`` can retry."""
+    return _session_turn_lease_key_on_raw_conn(conn, session_id)
+
+
+def _session_turn_lease_key_on_raw_conn(conn, session_id: str) -> str:
+    """Canonical lease-key walk on a raw sqlite connection (no holder).
+    Shared by ``_session_turn_lease_key_on_conn`` and
+    ``gateway.kanban_detached_supervisor._refresh_turn_lease`` — single source
+    of truth for fork/delegate/tool/reset break semantics."""
     if not session_id:
         return session_id
+
     def _row(sid: str):
         row = conn.execute(
             "SELECT id, parent_session_id, source, model_config, end_reason FROM sessions WHERE id = ?",
@@ -634,7 +643,7 @@ def _session_turn_lease_key_on_conn(holder: StoreHolder, conn, session_id: str) 
     seen = {session_id}
     while current:
         parent_id = current.get("parent_session_id")
-        if not parent_id or parent_id in seen or _is_explicit_fork_child_row(holder, current, include_reset=True):
+        if not parent_id or parent_id in seen or _is_fork_child_dict(current, include_reset=True):
             break
         parent = _row(parent_id)
         if not parent or parent.get("end_reason") != "compression":

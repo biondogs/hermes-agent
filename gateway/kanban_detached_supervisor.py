@@ -268,28 +268,13 @@ def _rearm_worker_execution_db(authority, scope):
                 sid = scope.get("session_id")
                 if not sid:
                     return
-                # Resolve conversation key the same way the lease was acquired
-                conv_key = sid
+                # Canonical conversation key — fork/delegate/tool/reset break included
                 try:
-                    row = conn.execute(
-                        "SELECT id, parent_session_id, end_reason FROM sessions WHERE id = ?", (sid,)).fetchone()
-                    if row is not None:
-                        cur = dict(row) if hasattr(row, "keys") else {"id": row[0], "parent_session_id": row[1], "end_reason": row[2]}
-                        seen = {sid}
-                        while cur and cur.get("parent_session_id") and cur["parent_session_id"] not in seen:
-                            prow = conn.execute(
-                                "SELECT id, parent_session_id, end_reason FROM sessions WHERE id = ?",
-                                (cur["parent_session_id"],)).fetchone()
-                            if prow is None:
-                                break
-                            parent = dict(prow) if hasattr(prow, "keys") else {"id": prow[0], "parent_session_id": prow[1], "end_reason": prow[2]}
-                            if parent.get("end_reason") != "compression":
-                                break
-                            seen.add(parent["id"])
-                            cur = parent
-                        conv_key = str(cur.get("id") or sid)
+                    from persistence.sqlite.conversation._store.compression import _session_turn_lease_key_on_raw_conn
+                    conv_key = _session_turn_lease_key_on_raw_conn(conn, sid)
                 except Exception:  # health: allow BLE001 -- lease key walk is best-effort; raw id is the safe fallback
                     logger.debug("Kanban adopt: lease key walk failed for %s", execution_id, exc_info=True)
+                    conv_key = sid
                 new_exp = _t.time() + 300.0
                 rc = conn.execute(
                     "UPDATE session_turn_leases SET expires_at = ? WHERE conversation_id = ?", (new_exp, conv_key)).rowcount

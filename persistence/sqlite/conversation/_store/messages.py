@@ -1897,11 +1897,10 @@ def has_platform_message_id(holder: StoreHolder, session_id: str, platform_messa
         (session_id, platform_message_id)) is not None
 
 
-def _is_explicit_fork_child_row(holder: StoreHolder, session: dict[str, Any], *, include_reset: bool = False) -> bool:
-    """True when *session* is a branch, delegate, or tool child of its parent (``include_reset``: also a
-    reset fork). Markers only count when they point at ``parent_session_id``: compression copies
-    ``model_config`` onto the continuation, so presence-only matching would misclassify it (same binding
-    as ``_NON_CONTINUATION_CHILD_FILTER_SQL``)."""
+def _is_fork_child_dict(session: dict[str, Any], *, include_reset: bool = False) -> bool:
+    """Pure-dict fork-child check, no holder needed. Shared by
+    ``_is_explicit_fork_child_row`` and ``gateway.kanban_detached_supervisor``'s
+    adopt lease-refresh (canonical turn-lease key resolver)."""
     if session.get("source") == "tool":
         return True
     cfg = session.get("model_config")
@@ -1917,6 +1916,14 @@ def _is_explicit_fork_child_row(holder: StoreHolder, session: dict[str, Any], *,
         markers += (cfg.get("_reset_from"),)
     parent_id = session.get("parent_session_id")
     return parent_id in markers if parent_id else any(m is not None for m in markers)
+
+
+def _is_explicit_fork_child_row(holder: StoreHolder, session: dict[str, Any], *, include_reset: bool = False) -> bool:
+    """True when *session* is a branch, delegate, or tool child of its parent (``include_reset``: also a
+    reset fork). Markers only count when they point at ``parent_session_id``: compression copies
+    ``model_config`` onto the continuation, so presence-only matching would misclassify it (same binding
+    as ``_NON_CONTINUATION_CHILD_FILTER_SQL``)."""
+    return _is_fork_child_dict(session, include_reset=include_reset)
 
 
 def is_explicit_fork_child(holder: StoreHolder, session_id: str) -> bool:

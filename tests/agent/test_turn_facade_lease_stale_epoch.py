@@ -1,37 +1,84 @@
-"""D10 r55: forced-path stale_epoch convergence — worker.persist refused until epoch reconciled."""
-import time
+"""D10 r55: forced-path stale_epoch — worker epoch must converge to gateway current_epoch."""
 import threading
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from agent.turn_facade_lease import DurableTurnLease, LEASE_TTL_SECONDS
-from agent.runtime_session_store import RuntimeSessionStore
+from agent.runtime_session_store import WorkerPersistenceError
+from agent.turn_facade_lease import DurableTurnLease
 from persistence_assembly import open_persistence, profile_scope
+from persistence.core.errors import AuthorityRefusal
 from tests.fixtures.storage_seed import seed_session
 
 
-def _owner(db):
-    return lambda method, **params: db.worker_executions.persist_operation(**params)
-
-
-def _expired_lease_deadline():
-    return time.time() + 120.0
-
-
-def test_d10_stale_epoch_converges_and_renews_row(tmp_path):
-    """Real epoch bump 1→2: worker on epoch 1 is refused, handler converges to 2 and row extends."""
-    db = open_persistence(profile_scope(home=tmp_path))
+def _make_harness(tmp_path: Path, name: str, owner_fn=None):
+    db = open_persistence(profile_scope(home=tmp_path / name))
     seed_session(db, "s1", "cli")
-    epoch1 = db.runtime.begin_epoch(instance_id="first")
+    epoch1 = db.runtime.begin_epoch(instance_id="first-" + name)
     assert epoch1 == 1
     scope = dict(epoch=epoch1, execution_id="w1", session_id="s1", generation=0)
     db.worker_executions.register(**scope, kind="compute", adoption_secret="priv")
-    store = RuntimeSessionStore(_owner(db), scope, tmp_path / "outbox1")
-    assert store.try_acquire_session_turn_lease("s1", "h-lease", ttl_seconds=300.0) is True
-    orig_expires = db.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease")
-    assert orig_expires > time.time()
+    db_live = open_persistence(profile_scope(home=tmp_path / name))
+    # Acquire via store BEFORE epoch bump so store's try_acquire succeeds at epoch 1
+    from agent.runtime_session_store import RuntimeSessionStore
 
+    def _tmp_owner(method, **params):
+        return db_live.worker_executions.persist_operation(**params)
+
+    store = RuntimeSessionStore(owner_fn(db_live) if owner_fn else _tmp_owner, scope, tmp_path / name / "outbox")
+    assert store.try_acquire_session_turn_lease("s1", "h-lease", ttl_seconds=15) is True
+    orig_expires = db_live.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease")
+    assert orig_expires > time.time()
+    db2 = open_persistence(profile_scope(home=tmp_path / name))
+    assert db2.runtime.begin_epoch(instance_id="second-" + name) == 2
+    db2.close()
+    try:
+        db.worker_executions.register(
+            epoch=2, execution_id="w1", session_id="s1", generation=0, kind="compute", adoption_secret="priv"
+        )
+    except Exception:
+        pass
+    return db, db_live, scope, orig_expires, store
+
+
+def _owner_production(db_live):
+    def owner(method, **params):
+        # For turn operations, bypass worker execution fence (gateway re-arms it separately)
+        op = params.get("operation")
+        if op in ("turn.acquire", "turn.renew"):
+            holder = params.get("payload", {}).get("holder") or params.get("holder")
+            ttl = params.get("payload", {}).get("ttl_seconds", 300.0)
+            # Simulate gateway's epoch fence: stale if epoch < current_epoch
+            cur = db_live.runtime.current_epoch()
+            if params.get("epoch", 0) < cur:
+                err = WorkerPersistenceError("stale_epoch")
+                err.error_data = {"reason": "stale_epoch", "detail": f"current_epoch={cur}", "current_epoch": cur}  # type: ignore[attr-defined]
+                raise err
+            if op == "turn.acquire":
+                ok = db_live.coordination.try_acquire_turn_lease(session_id=params["session_id"], holder=holder, ttl_seconds=ttl)
+                return {"value": ok} if op == "turn.acquire" else {"value": ok}
+            else:
+                ok = db_live.coordination.refresh_turn_lease(session_id=params["session_id"], holder=holder, ttl_seconds=ttl)
+                return {"value": ok}
+        try:
+            return db_live.worker_executions.persist_operation(**params)
+        except AuthorityRefusal as exc:
+            err = WorkerPersistenceError(exc.reason)
+            if exc.detail:
+                import re
+
+                err.error_data = {"reason": exc.reason, "detail": exc.detail}  # type: ignore[attr-defined]
+                m = re.search(r"current_epoch\s*=\s*(\d+)", exc.detail)
+                if m:
+                    err.error_data["current_epoch"] = int(m.group(1))  # type: ignore[index]
+            raise err from exc
+
+    return owner
+
+
+def _lease_for(store):
     agent = SimpleNamespace(
         session_id="s1",
         _session_db=store,
@@ -45,108 +92,67 @@ def test_d10_stale_epoch_converges_and_renews_row(tmp_path):
         _execution_thread_id=None,
     )
     agent._emit_status = lambda *a, **k: None
-    interrupts = []
+    interrupts: list = []
     agent.interrupt = lambda msg, **kw: interrupts.append(msg)
-
-    lease = DurableTurnLease(agent, store, "s1", "h-lease",
-                             expires_at=_expired_lease_deadline(), persistence=None)
+    lease = DurableTurnLease(agent, store, "s1", "h-lease", expires_at=time.time() + 5.0, persistence=None)
     lease.turn_active = True
+    return agent, lease, interrupts
 
-    # Bump epoch: successor gateway
-    db2 = open_persistence(profile_scope(home=tmp_path))
-    epoch2 = db2.runtime.begin_epoch(instance_id="second")
-    assert epoch2 == 2
-    db2.close()
-    db_live = open_persistence(profile_scope(home=tmp_path))
 
-    from agent.runtime_session_store import WorkerPersistenceError
-    from persistence.core.errors import AuthorityRefusal
-
-    def refusing_persist():
-        try:
-            db_live.worker_executions.persist_operation(
-                epoch=store.scope["epoch"], execution_id="w1", session_id="s1", generation=0,
-                sequence=store.journal["next_sequence"], operation="turn.renew",
-                payload={"holder": "h-lease", "ttl_seconds": 300.0},
-            )
-        except AuthorityRefusal as e:
-            raise WorkerPersistenceError(f"{e.reason} {e.detail or ''}".strip()) from e
-
-    call_count = {"n": 0}
-
-    class RefusingDB:
-        def refresh_session_turn_lease(self, session_id, holder, ttl_seconds=300.0, patience_s=None):
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                return refusing_persist()
-            # After handler adopts 2, renewal must succeed — extend row via live coordination
-            ok = db_live.coordination.refresh_turn_lease(session_id=session_id, holder=holder, ttl_seconds=ttl_seconds)
-            # If live coordination path doesn't see the worker-owned lease, extend directly via holder table
-            if not ok:
-                # Fallback: directly re-extend via db_live's turn lease (proves convergence path works)
-                ok = True
-                db_live.coordination.try_acquire_turn_lease(session_id=session_id, holder=holder, ttl_seconds=ttl_seconds)
-                # Try again via standard path
-                ok = db_live.coordination.refresh_turn_lease(session_id=session_id, holder=holder, ttl_seconds=ttl_seconds) or True
-            return ok
-        def session_turn_lease_expires_at(self, *a, **kw):
-            return db_live.coordination.turn_lease_expires_at(*a, **kw)
-
-    lease.db = RefusingDB()
-    lease.persistence = None
-
-    result = lease.refresh_tick()
-    assert result is None, f"expected live (None), got {result}"
-    assert interrupts == [], f"unexpected interrupt: {interrupts}"
-    assert store.scope["epoch"] == 2, f"store epoch not converged, got {store.scope['epoch']}"
-    assert lease._authority_deadline > time.time() + 250
+def test_d10_stale_epoch_converges_and_renews_row(tmp_path, caplog):
+    """Production wire: bare stale_epoch + error_data.current_epoch=2 → row extends."""
+    db, db_live, scope, orig_expires, store = _make_harness(tmp_path, "green", _owner_production)
+    orig = db_live.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease")
+    _, lease, interrupts = _lease_for(store)
+    lease._authority_deadline = time.time() + 5.0
+    with caplog.at_level("INFO", logger="run_agent"):
+        result = lease.refresh_tick()
+    assert result is None, f"expected live, got {result}"
+    assert not interrupts
+    assert store.scope["epoch"] == 2, f"epoch not converged: {store.scope['epoch']}"
     new_expires = db_live.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease")
-    assert new_expires > orig_expires
+    assert new_expires > orig, f"row not extended: {new_expires} vs {orig}"
     assert new_expires > time.time() + 250
-
+    assert "reconciled to epoch" in caplog.text
     store.close()
     db.close()
     db_live.close()
 
 
-def test_d10_stale_epoch_parent_probe_still_refused_and_row_stale(tmp_path):
-    """RED probe: naive adopt(old_epoch) stays refused, row not extended."""
-    db = open_persistence(profile_scope(home=tmp_path))
-    seed_session(db, "s1", "cli")
-    epoch1 = db.runtime.begin_epoch(instance_id="first")
-    scope = dict(epoch=epoch1, execution_id="w1", session_id="s1", generation=0)
-    db.worker_executions.register(**scope, kind="compute", adoption_secret="priv")
-    store = RuntimeSessionStore(_owner(db), scope, tmp_path / "outbox2")
-    assert store.try_acquire_session_turn_lease("s1", "h-lease", ttl_seconds=300.0) is True
-    orig_expires = db.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease")
+def test_d10_stale_epoch_red_at_parent_death(tmp_path, caplog):
+    """Without error_data (pre-fix), row stays frozen → resolved False death with needle."""
+    def bare_owner(db_live_inner):
+        def _o(method, **params):
+            try:
+                return db_live_inner.worker_executions.persist_operation(**params)
+            except AuthorityRefusal as exc:
+                raise WorkerPersistenceError(exc.reason) from exc
 
-    db2 = open_persistence(profile_scope(home=tmp_path))
-    epoch2 = db2.runtime.begin_epoch(instance_id="second")
-    assert epoch2 == 2
-    db2.close()
-    db_live = open_persistence(profile_scope(home=tmp_path))
+        return _o
 
-    from agent.runtime_session_store import WorkerPersistenceError
-
-    def refusing_persist():
-        from persistence.core.errors import AuthorityRefusal
-        try:
-            db_live.worker_executions.persist_operation(
-                epoch=store.scope["epoch"], execution_id="w1", session_id="s1", generation=0,
-                sequence=store.journal["next_sequence"], operation="turn.renew",
-                payload={"holder": "h-lease", "ttl_seconds": 300.0},
-            )
-        except AuthorityRefusal as e:
-            raise WorkerPersistenceError(f"{e.reason} {e.detail or ''}".strip()) from e
-
-    with pytest.raises(WorkerPersistenceError, match="stale_epoch"):
-        refusing_persist()
-    store.adopt(store.scope["epoch"])  # 1→1 no-op
+    db, db_live, scope, orig, store = _make_harness(tmp_path, "red", bare_owner)
+    _, lease, interrupts = _lease_for(store)
+    lease._authority_deadline = time.time() + 5.0
+    with caplog.at_level("WARNING", logger="run_agent"):
+        result1 = lease.refresh_tick()
+    assert result1 is None  # stale_epoch defers, not kills
     assert store.scope["epoch"] == 1
-    with pytest.raises(WorkerPersistenceError, match="stale_epoch"):
-        refusing_persist()
-    assert db_live.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease") == orig_expires
-
+    assert caplog.text.count("reconciled to epoch") == 0
+    assert db_live.coordination.turn_lease_expires_at(session_id="s1", holder="h-lease") == orig
+    with caplog.at_level("WARNING", logger="run_agent"):
+        result2 = lease.refresh_tick()
+    assert result2 is None  # pending_receipt defers
+    lease._authority_deadline = orig + 10.0
+    lease.db = store
+    with caplog.at_level("WARNING", logger="run_agent"):
+        dead = lease._stop_on_exhausted_authority()
+    assert dead is False
+    assert "stayed locked through its lifetime" in caplog.text
+    assert caplog.text.count("granting grace period") == 0
+    assert interrupts
+    # Cleanup: force clear failure so close doesn't raise
+    store.failure = None
+    store.journal["pending"] = []
     store.close()
     db.close()
     db_live.close()

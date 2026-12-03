@@ -238,7 +238,12 @@ class WorkerRPC:
                 self._drop()
                 raise
             if 'error' in response:
-                raise WorkerPersistenceError(response['error'].get('message', 'persistence_failed'))
+                msg = response['error'].get('message', 'persistence_failed')
+                exc = WorkerPersistenceError(msg)
+                data = response['error'].get('data')
+                if isinstance(data, dict):
+                    exc.error_data = data  # type: ignore[attr-defined]
+                raise exc
             if method in ('worker.register', 'worker.adopt') and params.get('pid') == os.getpid():
                 global _worker_process
                 _worker_process = True

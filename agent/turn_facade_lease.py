@@ -9,6 +9,7 @@ bodies run on per-handle workers), not per-turn threads.
 """
 import logging
 import os
+import pathlib
 import threading
 import time
 from contextlib import nullcontext
@@ -417,64 +418,172 @@ class DurableTurnLease:
     def _r64_alt_expires_at(self):  # type: ignore[no-untyped-def]
         """Fallback read from profile-home state.db when primary DB is wrong file (r64 mechanism)."""
         import sqlite3
-        # Resolve candidate paths: current session_db path and profile-home via hermes constants
-        candidates = []
+
+        # F5c: bound cost — cache successful candidate path for 60s, negative for 5s
+        now = time.time()
+        cached_path = getattr(self, "_r64_alt_cached_path", None)
+        cached_until = getattr(self, "_r64_alt_cached_until", 0)
+        if cached_path is not None and now < cached_until:
+            try:
+                if pathlib.Path(cached_path).exists():
+                    con = sqlite3.connect(f"file:{cached_path}?mode=ro", timeout=1.0, uri=True)
+                    try:
+                        cid = self._r64_alt_conversation_id(con)
+                        if cid is not None:
+                            cur = con.execute(
+                                "SELECT expires_at FROM session_turn_leases WHERE conversation_id = ? AND holder = ?",
+                                (cid, self.holder),
+                            )
+                            row = cur.fetchone()
+                            if row is not None:
+                                return float(row[0])
+                    finally:
+                        con.close()
+            except Exception:
+                logger.debug("lease authority alt re-read (cached) failed", exc_info=True)
+        neg_until = getattr(self, "_r64_alt_neg_until", 0)
+        if now < neg_until:
+            return None
+
+        candidates: list[str] = []
+        primary_path: str | None = None
         try:
             sdb = getattr(getattr(self, "agent", None), "_session_db", None)
             if sdb is not None:
                 for attr in ("db_path", "_db_path", "path"):
                     v = getattr(sdb, attr, None)
                     if isinstance(v, (str, pathlib.Path)):
-                        candidates.append(str(v))
-                # coordination may hold path
-                coord = getattr(sdb, "coordination", None)
-                if coord is not None:
-                    for attr in ("db_path", "_db_path"):
-                        v = getattr(coord, attr, None)
+                        primary_path = str(v)
+                        break
+                if primary_path is None:
+                    coord = getattr(sdb, "coordination", None)
+                    if coord is not None:
+                        for attr in ("db_path", "_db_path"):
+                            v = getattr(coord, attr, None)
+                            if isinstance(v, (str, pathlib.Path)):
+                                primary_path = str(v)
+                                break
+            if primary_path is None:
+                db = getattr(self, "db", None)
+                if db is not None:
+                    for attr in ("db_path", "_db_path", "path"):
+                        v = getattr(db, attr, None)
                         if isinstance(v, (str, pathlib.Path)):
-                            candidates.append(str(v))
+                            primary_path = str(v)
+                            break
         except Exception:
-            pass
+            logger.debug("lease alt: primary path resolve failed", exc_info=True)
+
+        homes: list[str] = []
+        try:
+            import hermes_scope as _hs
+
+            st = _hs.current_state()
+            if st.home:
+                homes.append(st.home)
+            sc = st.scope
+            if sc is not None:
+                h2 = sc.home()
+                if h2:
+                    homes.append(h2)
+        except Exception:
+            logger.debug("lease alt: scope home resolve failed", exc_info=True)
         try:
             from hermes_constants import get_hermes_home as _gh
-            import os as _os
-            # profile home from scope if available
-            for env in ("HERMES_HOME",):
-                v = _os.environ.get(env)
-                if v:
-                    candidates.append(str(pathlib.Path(v) / "state.db"))
-                    candidates.append(str(pathlib.Path(v) / "profiles" / "rigdrill-kanban-card-runner-profile-with-long-home-0123456789ab" / "state.db"))
-            # also try to discover via agent home
-            try:
-                h = str(_gh())
-                candidates.append(str(pathlib.Path(h) / "state.db"))
-            except Exception:
-                pass
+
+            homes.append(str(_gh()))
         except Exception:
-            pass
-        # Also try to infer phome from db holder's profile via get_hermes_home variants
-        # Dedupe and exclude primary db path
-        seen=set()
-        uniq=[]
+            logger.debug("lease alt: get_hermes_home failed", exc_info=True)
+
+        for h in homes:
+            if h:
+                candidates.append(str(pathlib.Path(h) / "state.db"))
+
+        if primary_path:
+            try:
+                pp = pathlib.Path(primary_path).resolve()
+                for root_candidate in (pp.parent, pp.parent.parent, pp.parent.parent.parent):
+                    profiles_dir = root_candidate / "profiles"
+                    if profiles_dir.is_dir():
+                        try:
+                            for child in profiles_dir.iterdir():
+                                if child.is_dir():
+                                    cand = child / "state.db"
+                                    if cand.exists():
+                                        candidates.append(str(cand))
+                        except Exception:
+                            logger.debug("lease alt: profiles scan failed for %s", profiles_dir, exc_info=True)
+                        break
+                try:
+                    from hermes_constants import get_default_hermes_root
+
+                    dr = get_default_hermes_root()
+                    pd2 = dr / "profiles"
+                    if pd2.is_dir():
+                        for child in pd2.iterdir():
+                            if child.is_dir():
+                                cand = child / "state.db"
+                                if cand.exists():
+                                    c2 = str(cand)
+                                    if c2 not in candidates:
+                                        candidates.append(c2)
+                except Exception:
+                    pass
+            except Exception:
+                logger.debug("lease alt: profile discovery failed", exc_info=True)
+
+        seen: set[str] = set()
+        uniq: list[str] = []
         for c in candidates:
-            if c and c not in seen:
-                seen.add(c)
-                uniq.append(c)
+            if not c or c in seen:
+                continue
+            seen.add(c)
+            if primary_path:
+                try:
+                    if pathlib.Path(c).resolve() == pathlib.Path(primary_path).resolve():
+                        continue
+                except Exception:
+                    if c == primary_path:
+                        continue
+            uniq.append(c)
+
         for cand in uniq:
             try:
                 if not pathlib.Path(cand).exists():
                     continue
                 con = sqlite3.connect(f"file:{cand}?mode=ro", timeout=1.0, uri=True)
                 try:
-                    cur = con.execute("SELECT expires_at FROM session_turn_leases WHERE holder = ?", (self.holder,))
+                    cid = self._r64_alt_conversation_id(con)
+                    if cid is None:
+                        continue
+                    cur = con.execute(
+                        "SELECT expires_at FROM session_turn_leases WHERE conversation_id = ? AND holder = ?",
+                        (cid, self.holder),
+                    )
                     row = cur.fetchone()
                     if row is not None:
+                        self._r64_alt_cached_path = cand
+                        self._r64_alt_cached_until = now + 60.0
                         return float(row[0])
                 finally:
                     con.close()
             except Exception:
+                logger.debug("lease alt: candidate %s read failed", cand, exc_info=True)
                 continue
+        self._r64_alt_neg_until = now + 5.0
+        self._r64_alt_cached_path = None
+        self._r64_alt_cached_until = 0
         return None
+
+    def _r64_alt_conversation_id(self, conn):  # type: ignore[no-untyped-def]
+        """Conversation key for alt probe — same walk as production (F5b, r51 lesson)."""
+        try:
+            from persistence.sqlite.conversation._store.compression import _session_turn_lease_key_on_raw_conn
+
+            return _session_turn_lease_key_on_raw_conn(conn, self._current_session_id())
+        except Exception:
+            logger.debug("lease alt: conversation key walk failed", exc_info=True)
+            return None
 
     def _stop_on_exhausted_authority(self) -> bool:
         """State.db stayed locked until no renewal can land before the row expires: stop now.

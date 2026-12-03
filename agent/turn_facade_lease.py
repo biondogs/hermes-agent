@@ -298,7 +298,10 @@ class DurableTurnLease:
                             had_contention = True
                         else:
                             logger.debug("lease authority re-read via coordination failed", exc_info=True)
-                            did_read = True  # non-contention failure — row state is definitive (not extended)
+                            # D10 r56 silent-never-lands: transient read failure where row is adopt-extended
+                            # but the worker store view throws (e.g. stale handle after double-restart) — not lock
+                            # contention, so is_lock_contention is False, but the state is unknown, not definitive miss
+                            return None
                 if not did_read:
                     # No persistence or coordination read produced a definitive answer; try db reader
                     db = getattr(self, 'db', None)
@@ -313,7 +316,7 @@ class DurableTurnLease:
                                 had_contention = True
                             else:
                                 logger.debug("lease authority re-read via db reader failed", exc_info=True)
-                                did_read = True
+                                return None
                     elif db is not None and hasattr(db, '_read_one'):
                         try:
                             row = db._read_one(
@@ -328,7 +331,7 @@ class DurableTurnLease:
                                 had_contention = True
                             else:
                                 logger.debug("lease authority re-read via _read_one failed", exc_info=True)
-                                did_read = True
+                                return None
                     else:
                         did_read = True  # no reader available — definitive miss
                 if read_contention:

@@ -1,5 +1,6 @@
-"""r46 discriminator: lease persistence survives starting up to 900s, non-starting dies at 180s."""
+"""r47 discriminator: lease boot latch covers real owner_unavailable (D8)."""
 import threading
+import types
 from unittest import mock
 
 import pytest
@@ -7,17 +8,8 @@ import pytest
 from agent import runtime_session_store as rss
 
 
-class _Rpc:
-    def __init__(self, failures, error):
-        self.failures = failures
-        self.error = error
-        self.calls = 0
-
-    def __call__(self, method, **params):
-        self.calls += 1
-        if self.calls <= self.failures:
-            raise self.error
-        return {}
+class _StillWaiting(Exception):
+    pass
 
 
 def _store(tmp_path, rpc):
@@ -32,29 +24,24 @@ def _store(tmp_path, rpc):
     return s
 
 
-class _StillWaiting(Exception):
-    pass
+def _rpc_with_mocked_discovery(tmp_path_home, discovery_state):
+    """Return an rpc callable that triggers the real WorkerRPC._connection with mocked discovery."""
+    import hermes_cli.gateway_runtime as gr
+    rpc = rss.WorkerRPC(tmp_path_home)
 
+    def fake_discover(_home, timeout=5):
+        return types.SimpleNamespace(state=discovery_state, endpoint=None, reason_code=None, detail=None)
 
-def _fake_clock(monkeypatch, target_s, exc_class=_StillWaiting):
-    t = [0.0]
+    def rpc_call(method, **params):
+        with mock.patch.object(gr, "discover_gateway_endpoint", side_effect=fake_discover):
+            return rpc(method, **params)
 
-    def fake_sleep(s):
-        t[0] += s
-        if t[0] >= target_s:
-            raise exc_class(f"still waiting at t={t[0]:.0f}")
-
-    monkeypatch.setattr(rss.time, "monotonic", lambda: t[0])
-    monkeypatch.setattr(rss.time, "sleep", fake_sleep)
-    monkeypatch.setattr(rss.random.uniform, "__call__", lambda a, b: 1.0) if False else None
-    return t
+    return rpc_call
 
 
 def test_lease_starting_survives_past_180s(tmp_path, monkeypatch):
-    """Starting errors must still be retrying at t=250 (past old 180s bound)."""
-    err = rss.WorkerPersistenceError("Gateway starting: not_ready")
-    err.state = "starting"
-    rpc = _Rpc(10**9, err)
+    """owner_unavailable while discovery == starting must still be retrying at t=250."""
+    rpc = _rpc_with_mocked_discovery(tmp_path, "starting")
     s = _store(tmp_path, rpc)
     t = [0.0]
     monkeypatch.setattr(rss.time, "monotonic", lambda: t[0])
@@ -70,10 +57,8 @@ def test_lease_starting_survives_past_180s(tmp_path, monkeypatch):
 
 
 def test_lease_starting_hard_bound_900s(tmp_path, monkeypatch):
-    """Starting errors that never clear must host_lost at ~900s, not 180s."""
-    err = rss.WorkerPersistenceError("Gateway starting: not_ready")
-    err.state = "starting"
-    rpc = _Rpc(10**9, err)
+    """starting owner_unavailable that never clears must host_lost at ~900s."""
+    rpc = _rpc_with_mocked_discovery(tmp_path, "starting")
     s = _store(tmp_path, rpc)
     t = [0.0]
     monkeypatch.setattr(rss.time, "monotonic", lambda: t[0])
@@ -85,8 +70,8 @@ def test_lease_starting_hard_bound_900s(tmp_path, monkeypatch):
 
 
 def test_lease_non_starting_dies_at_180s(tmp_path, monkeypatch):
-    """Non-starting retryable errors (drain/absent/network) still die at ~180s."""
-    rpc = _Rpc(10**9, rss.WorkerPersistenceError("owner_unavailable"))
+    """Non-starting owner_unavailable still dies at ~180s (absent/draining)."""
+    rpc = _rpc_with_mocked_discovery(tmp_path, "absent")
     s = _store(tmp_path, rpc)
     t = [0.0]
     monkeypatch.setattr(rss.time, "monotonic", lambda: t[0])

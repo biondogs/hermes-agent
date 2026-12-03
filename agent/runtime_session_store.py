@@ -179,7 +179,10 @@ class WorkerRPC:
         if discovery.state == 'ready' and discovery.endpoint is not None:
             self.endpoint = discovery.endpoint
         elif discovery.state != 'draining' or self.endpoint is None:
-            raise WorkerPersistenceError('owner_unavailable')
+            exc = WorkerPersistenceError('owner_unavailable')
+            if discovery.state == 'starting':
+                exc.state = 'starting'  # type: ignore[attr-defined]
+            raise exc
         from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
         descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)

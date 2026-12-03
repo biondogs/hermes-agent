@@ -344,12 +344,25 @@ class DurableTurnLease:
                         read_attempts, self._current_session_id(),
                     )
                     return None
-                # Definitive read (success or non-contention failure) — evaluate
+                # Definitive read — evaluate; a missing row (None) is
+                # unknown, not a definitive miss (r57 D10 silent-never-lands:
+                # real double-restart gateway re-arms conversation key A while
+                # the worker's key walk resolves B → SELECT returns no row
+                # with NO exception; misclassifying None as False kills the
+                # turn even though the committed row IS extended under A).
                 if isinstance(expires_at, (int, float)) and expires_at > self._authority_deadline + 1.0:
                     self._authority_deadline = float(expires_at) - _REFRESH_EXPIRY_MARGIN_S
                     logger.info("Session turn lease authority extended from DB: %s -> %.1f",
                                 self._current_session_id(), self._authority_deadline)
                     return True
+                if expires_at is None:
+                    logger.warning(
+                        "Session turn lease authority re-read found no row for %s/%s; "
+                        "granting grace period (deadline %.1f): %s",
+                        self._current_session_id(), self.holder, self._authority_deadline,
+                        self._current_session_id(),
+                    )
+                    return None
                 return False
             except Exception:  # health: allow BLE001 -- DB re-read is best-effort; failure falls through to stop
                 logger.debug("lease authority re-read outer failed", exc_info=True)

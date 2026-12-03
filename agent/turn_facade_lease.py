@@ -379,13 +379,63 @@ class DurableTurnLease:
                 try:
                     agent = getattr(self, 'agent', None)
                     store = getattr(agent, '_session_db', None) if agent is not None else None
-                    scope = getattr(store, 'scope', None) if store is not None else None
-                    if scope is not None and isinstance(scope.get('epoch'), int):
-                        if store is not None and hasattr(store, 'adopt'):
-                            try:
-                                store.adopt(scope['epoch'])
-                            except Exception:
-                                pass
+                    # Extract gateway's current_epoch from the refusal detail
+                    # (e.g. "stale_epoch ... current_epoch=2") so we converge
+                    # even when the local scope is still on the pre-adopt epoch
+                    # and the reconnect frame hasn't been processed yet.
+                    target_epoch = None
+                    try:
+                        import re as _re
+                        txt = str(exc) + " " + str(getattr(exc, 'detail', '') or '')
+                        m = _re.search(r'current_epoch\s*=\s*(\d+)', txt)
+                        if m:
+                            target_epoch = int(m.group(1))
+                    except Exception:
+                        target_epoch = None
+                    # Fallback: try to query the live gateway for current epoch
+                    # via the worker RPC (best-effort, short timeout)
+                    if target_epoch is None and store is not None:
+                        try:
+                            rpc = getattr(store, 'rpc', None)
+                            if callable(rpc):
+                                # Lightweight probe: worker.epoch is not a real
+                                # method; instead try to read from the control
+                                # channel's scope which _reconnect already updated
+                                ctrl = getattr(agent, '_managed_controls', None) if agent is not None else None
+                                if ctrl is None and hasattr(store, '_managed_controls'):
+                                    ctrl = getattr(store, '_managed_controls', None)
+                                # Also check gateway controls attached to worker
+                                mw_scope = None
+                                if agent is not None:
+                                    # ManagedWorker controls bound as agent._controls or channel.controls
+                                    for attr in ('_controls', 'controls', '_managed_controls'):
+                                        cand = getattr(agent, attr, None)
+                                        if cand is not None and hasattr(cand, 'scope'):
+                                            mw_scope = getattr(cand, 'scope', None)
+                                            if isinstance(mw_scope, dict) and isinstance(mw_scope.get('epoch'), int):
+                                                target_epoch = int(mw_scope['epoch'])
+                                                break
+                        except Exception:
+                            pass
+                    if target_epoch is None:
+                        scope = getattr(store, 'scope', None) if store is not None else None
+                        if scope is not None and isinstance(scope.get('epoch'), int):
+                            target_epoch = int(scope['epoch'])
+                    if target_epoch is not None and store is not None and hasattr(store, 'adopt'):
+                        try:
+                            store.adopt(int(target_epoch))
+                        except Exception:
+                            pass
+                        # Also resync any managed-worker control scope that
+                        # might have been updated separately via reconnect
+                        try:
+                            if agent is not None:
+                                for attr in ('_controls', 'controls', '_managed_controls'):
+                                    cand = getattr(agent, attr, None)
+                                    if cand is not None and hasattr(cand, 'scope') and isinstance(getattr(cand, 'scope', None), dict):
+                                        cand.scope['epoch'] = int(target_epoch)
+                        except Exception:
+                            pass
                         # Retry with refreshed epoch — use same backend as initial call
                         try:
                             retry_persistence = getattr(self, 'persistence', None)
@@ -402,6 +452,10 @@ class DurableTurnLease:
                                 )
                             if ok:
                                 self._authority_deadline = started + LEASE_TTL_SECONDS
+                                logger.info(
+                                    "Session turn lease refresh stale_epoch reconciled to epoch %s: %s",
+                                    target_epoch, self._current_session_id(),
+                                )
                                 return None
                         except Exception:
                             pass

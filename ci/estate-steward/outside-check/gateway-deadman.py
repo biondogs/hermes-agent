@@ -603,6 +603,20 @@ def oc_steward(now, cfg, st, home, act):
                 if not s_why else
                 "heartbeat file %s, for %s" % (s_why, oc_span(now - s_last)))
     retry_due = now - float(s.get("direct_tried_at") or 0) >= float(cfg["direct_retry_s"])
+    def _launcher_last_ok():
+        try:
+            out = subprocess.run(["journalctl", "-u", "estate-steward-launcher.service", "-o", "json", "-n", "20"], timeout=5, capture_output=True, text=True)
+            for line in reversed(out.stdout.splitlines()):
+                try:
+                    j = json.loads(line)
+                    msg = j.get("MESSAGE") or ""
+                    if "run finished:" in msg:
+                        return " ok" in msg
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return s_new
     if act and s_down and not s.get("down"):
         if s.get("direct_on"):
             done, err = True, ""              # still on from the incident before
@@ -630,7 +644,7 @@ def oc_steward(now, cfg, st, home, act):
         s["direct_tried_at"] = now
         s["direct_on"] = bool(done)
         log("outside-check: direct mode retry: %s" % ("on" if done else "failed (%s)" % err))
-    elif act and not s_down and s.get("down") and s_new:
+    elif act and not s_down and s.get("down") and _launcher_last_ok():
         if s.get("direct_on"):
             done, err = oc_direct(cfg, "direct_off_cmd", "steward is running again", home)
             s["direct_tried_at"] = now

@@ -23,7 +23,7 @@ DAY = 24 * 3600
 WEEK = 7 * DAY
 
 EVENT_TYPES = ("card-idle", "new-block", "job-failed", "alert", "drift",
-               "gateway-restart", "watchlist", "hourly")
+               "gateway-restart", "watchlist", "hourly", "card-stall")
 LABELS = ("production", "filing", "normal")
 
 CARD_ID_RE = re.compile(r"\bt_[0-9a-f]{8}\b")
@@ -85,6 +85,29 @@ DEFAULT_CONFIG = {
     "kanban_timeout_s": 30,
     # direct mode: argv of the sender; the message is given on stdin
     "sender_cmd": [],               # or env STEWARD_SENDER_CMD (shell-split)
+    # stall detection (ADR 0025 A2)
+    "stall": {
+        "defaults": {
+            "ready-unclaimed": 900,
+            "running-no-heartbeat": 1200,
+            "running-no-note": 2700,
+            "dead-claim": 300,
+            "promotable-todo": 600,
+            "blocker-cleared": 3600,
+            "clear_patterns": [
+                r"\\bUNBLOCK RELAY\\b",
+                r"\\bROUTE READY\\b",
+                r"\\bOPERATOR RULING\\b",
+                r"\\bOPERATOR GO\\b",
+                r"\\bRESOLVED\\b",
+                r"Work it was waiting for is DONE",
+                r"New input posted on a stopped card",
+            ],
+        },
+        "boards": {
+            "gaudi": {"running-no-note": 5400},
+        },
+    },
 }
 
 

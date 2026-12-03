@@ -1,0 +1,1 @@
+placeholder for stall_checks implementation - will be replaced

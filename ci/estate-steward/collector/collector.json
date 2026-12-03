@@ -1,15 +1,53 @@
 {
+ "check_every_min": {
+  "drift": 15,
+  "scorecard": 5,
+  "watchlist": 15
+ },
  "check_timeout_s": 20,
- "check_timeouts": {"drift": 45, "veto-release": 45},
- "check_every_min": {"drift": 15, "watchlist": 15, "scorecard": 5},
- "cron_dbs": ["{home}/cron/executions.db", "{home}/profiles/*/cron/executions.db"],
- "hjobs_dir": "{home}/hjobs",
- "gateway_heartbeat": "{home}/state/gateway.heartbeat",
- "watchlist_file": "{home}/../hermes-estate/docs/TECH-WATCHLIST.md",
- "drift_sources": [
-  {"name": "canon-check", "argv": ["python3", "{home}/scripts/canon-check.py"], "timeout_s": 40}
+ "check_timeouts": {
+  "drift": 45,
+  "veto-release": 45
+ },
+ "cron_dbs": [
+  "{home}/cron/executions.db",
+  "{home}/profiles/*/cron/executions.db"
  ],
- "guard_logs": ["out/guard.jsonl", "out/guard-log.jsonl", "control/guard.jsonl"],
- "kanban_cmd": ["hermes"],
- "sender_cmd": []
+ "drift_sources": [
+  {
+   "argv": [
+    "python3",
+    "{home}/scripts/canon-check.py"
+   ],
+   "name": "canon-check",
+   "timeout_s": 40
+  }
+ ],
+ "gateway_heartbeat": "{home}/state/gateway.heartbeat",
+ "guard_logs": [
+  "out/guard.jsonl",
+  "out/guard-log.jsonl",
+  "control/guard.jsonl"
+ ],
+ "hjobs_dir": "{home}/hjobs",
+ "kanban_cmd": [
+  "hermes"
+ ],
+ "sender_cmd": [],
+ "stall": {
+  "boards": {
+   "gaudi": {
+    "running-no-note": 5400
+   }
+  },
+  "defaults": {
+   "blocker-cleared": 3600,
+   "dead-claim": 300,
+   "promotable-todo": 600,
+   "ready-unclaimed": 900,
+   "running-no-heartbeat": 1200,
+   "running-no-note": 2700
+  }
+ },
+ "watchlist_file": "{home}/../hermes-estate/docs/TECH-WATCHLIST.md"
 }

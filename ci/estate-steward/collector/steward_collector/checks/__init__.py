@@ -19,7 +19,7 @@ class Ctx:
 
 
 def registry():
-    from . import board_checks, control_checks, source_checks
+    from . import board_checks, control_checks, source_checks, stall_checks
     return {
         # the eight wake events of design 3.5
         "card-idle": board_checks.card_idle,
@@ -36,4 +36,5 @@ def registry():
         "decisions-copy": board_checks.decisions_copy,
         "demotion": control_checks.demotion,
         "scorecard": control_checks.scorecard,
+        "card-stall": stall_checks.card_stall,
     }

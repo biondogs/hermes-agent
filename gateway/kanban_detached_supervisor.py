@@ -102,58 +102,61 @@ def adopt_detached_kanban_workers(authority):
         for entry in outboxes.iterdir():
             if not entry.is_dir():
                 continue
-            logger.info("Kanban adopt: attempt outbox=%s", entry.name)
-            scope_path = entry / "scope.json"
-            if not scope_path.exists():
-                logger.info("Kanban adopt: skip outbox=%s reason=no_scope_json", entry.name)
-                continue
-            try:
-                scope = json.loads(scope_path.read_text())
-            except Exception as exc:
-                logger.info("Kanban adopt: skip outbox=%s reason=scope_read_failed err=%s", entry.name, exc)
-                continue
-            # Resolve socket path: prefer control_socket_path from scope.json, fallback to outbox/control.sock
-            from gateway.worker_outbox_homes import control_socket_path_for_scope as _csp
-            sock_path = _csp(scope, entry)
-            if not Path(sock_path).exists():
-                logger.info("Kanban adopt: skip outbox=%s reason=no_control_sock", entry.name)
-                continue
-            execution_id = scope.get("execution_id")
-            if not execution_id:
-                logger.info("Kanban adopt: skip outbox=%s reason=no_execution_id", entry.name)
-                continue
-            task_info = _find_task_for_scope(scope, entry.name)
-            if task_info is None:
-                logger.info("Kanban adopt: skip outbox=%s reason=no_task_for_scope", entry.name)
-                continue
-            pid = task_info.get("pid")
-            birth = task_info.get("birth")
-            if pid is None:
-                logger.info("Kanban adopt: skip outbox=%s reason=no_pid", entry.name)
-                continue
-            if not _pid_alive(pid, birth):
-                logger.info("Kanban adopt: skip outbox=%s reason=pid_not_alive pid=%s", entry.name, pid)
-                continue
-            try:
-                # resolve per-home serving authority (runner facade vs direct authority)
-                serving = _resolve_serving_authority(authority, home)
-                if _is_already_adopted(serving, scope):
-                    logger.info("Kanban adopt: skip outbox=%s reason=already_adopted execution_id=%s", entry.name, execution_id)
-                    continue
-                _reattach_worker(serving, str(sock_path), scope, pid, birth)
-                # S-19c: re-arm serving authority epoch for adopted admission
-                _rearm_authority_epoch(serving, scope)
-                _rearm_worker_execution_db(serving, scope)
-                # Also replay admission into session authority so prompt.receipt resolves
-                _replay_admission_for_scope(serving, scope)
+            if _try_adopt_outbox(authority, home, entry):
                 adopted += 1
-                logger.info("Adopted detached kanban worker %s pid=%s outbox=%s", execution_id, pid, entry.name)
-            except Exception as exc:
-                logger.info("Kanban adopt: skip outbox=%s reason=reattach_failed err=%s", entry.name, exc, exc_info=True)
-                logger.debug("Adopt failed for %s: %s", execution_id, exc, exc_info=True)
     if adopted == 0:
         logger.info("Kanban adopt: completed adopted=0")
     return adopted
+
+
+def _try_adopt_outbox(authority, home, entry):
+    """Try to adopt a single outbox; returns True if adopted."""
+    logger.info("Kanban adopt: attempt outbox=%s", entry.name)
+    scope_path = entry / "scope.json"
+    if not scope_path.exists():
+        logger.info("Kanban adopt: skip outbox=%s reason=no_scope_json", entry.name)
+        return False
+    try:
+        scope = json.loads(scope_path.read_text())
+    except Exception as exc:
+        logger.info("Kanban adopt: skip outbox=%s reason=scope_read_failed err=%s", entry.name, exc)
+        return False
+    from gateway.worker_outbox_homes import control_socket_path_for_scope as _csp
+    sock_path = _csp(scope, entry)
+    if not Path(sock_path).exists():
+        logger.info("Kanban adopt: skip outbox=%s reason=no_control_sock", entry.name)
+        return False
+    execution_id = scope.get("execution_id")
+    if not execution_id:
+        logger.info("Kanban adopt: skip outbox=%s reason=no_execution_id", entry.name)
+        return False
+    task_info = _find_task_for_scope(scope, entry.name)
+    if task_info is None:
+        logger.info("Kanban adopt: skip outbox=%s reason=no_task_for_scope", entry.name)
+        return False
+    pid = task_info.get("pid")
+    birth = task_info.get("birth")
+    if pid is None:
+        logger.info("Kanban adopt: skip outbox=%s reason=no_pid", entry.name)
+        return False
+    if not _pid_alive(pid, birth):
+        logger.info("Kanban adopt: skip outbox=%s reason=pid_not_alive pid=%s", entry.name, pid)
+        return False
+    try:
+        serving = _resolve_serving_authority(authority, home)
+        if _is_already_adopted(serving, scope):
+            logger.info("Kanban adopt: skip outbox=%s reason=already_adopted execution_id=%s", entry.name, execution_id)
+            return False
+        _reattach_worker(serving, str(sock_path), scope, pid, birth)
+        _rearm_authority_epoch(serving, scope)
+        _rearm_worker_execution_db(serving, scope)
+        _replay_admission_for_scope(serving, scope)
+        logger.info("Adopted detached kanban worker %s pid=%s outbox=%s", execution_id, pid, entry.name)
+        return True
+    except Exception as exc:
+        logger.info("Kanban adopt: skip outbox=%s reason=reattach_failed err=%s", entry.name, exc, exc_info=True)
+        logger.debug("Adopt failed for %s: %s", execution_id, exc, exc_info=True)
+        return False
 
 def _is_already_adopted(authority, scope):
     """True if this scope's worker is already live-adopted in this authority.
@@ -175,18 +178,24 @@ def _is_already_adopted(authority, scope):
             if key and key in workers:
                 handle = workers[key]
                 proc = getattr(handle, "process", None)
+                polled = False
+                poll_alive = False
                 if proc is not None and hasattr(proc, "poll"):
                     try:
-                        if proc.poll() is None:
+                        poll_alive = proc.poll() is None
+                        polled = True
+                        if poll_alive:
                             return True
-                    except Exception:
-                        pass
-                # No poll or poll failed — check control_socket liveness instead
+                    except (OSError, ValueError) as exc:  # health: allow BLE001 -- poll() may raise OSError on dead pid
+                        logger.debug("poll check failed for already_adopted: %s", exc)
+                if polled and not poll_alive:
+                    continue
                 cs = getattr(handle, "control_socket", None)
                 if cs is not None:
                     return True
         return False
-    except Exception:
+    except (AttributeError, KeyError, TypeError) as exc:  # health: allow BLE001 -- scope/authority shape boundary
+        logger.debug("already_adopted check failed: %s", exc)
         return False
 
 

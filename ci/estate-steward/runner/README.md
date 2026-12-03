@@ -219,5 +219,7 @@ not this card.
 - A gateway process of another account cannot be inspected: it is reported
   (`daemon_unreadable`) and does not by itself stop new runs. Launcher and daemon
   must be one account for the limit and for check 5 to mean anything.
+- `preflight_python` `auto` resolves the Hermes interpreter each tick via `hermes --print-runtime-command` (validated as `windows_ssh_runtime._resolve_direct_command`); explicit absolute `STEWARD_PREFLIGHT_PYTHON` keeps the old behaviour. `hermes_root` (`STEWARD_HERMES_ROOT`, default `$HERMES_KANBAN_HOME/hermes-agent`) must contain `hermes_bootstrap.py`; PRELUDE mirrors `hermes_cli._launchers.runtime_command()` (pop PYTHONHOME/PYTHONPATH/VIRTUAL_ENV, sys.path.insert, import bootstrap).
+- EACCES on `control/mode.json` (0640 arch:estate, dir 0750) is outside steward code: the launcher account (arch) is not in the `estate` group, so group-read files are unreadable. Fix in devops: `chmod 0644` the file and `0755` the dir (or add ACL/`estate` group membership) and ensure the collector always writes 0644.
 - Not settled here (needs an orchestrator ruling): a run that ends before the limit
   in any way but `ok` leaves its turn in the daemon with the lock free.

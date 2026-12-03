@@ -78,7 +78,8 @@ DEFAULTS = {
     "kill_grace_s": 5,           # TERM, then KILL after this long
     "stop_settle_s": 30,         # how long to keep trying to stop the home's gateways
     "launch_env": {},            # extra env for the child (never secret material)
-    "preflight_python": "",      # interpreter for the guard load check ("" = automatic)
+    "preflight_python": "auto",  # "auto" = resolve via --print-runtime-command each tick
+    "hermes_root": "",           # checkout root for hermes_bootstrap (env STEWARD_HERMES_ROOT)
     "preflight_timeout_s": 60,
     "retry_first_s": 45,         # wait after a run that did not end ok ...
     "retry_max_s": 900,          # ... doubling up to this
@@ -107,8 +108,15 @@ def load_config():
         cfg["retry_first_s"] = float(os.environ["STEWARD_RETRY_FIRST_S"])
     if os.environ.get("STEWARD_KILL_GRACE_S", "").strip():
         cfg["kill_grace_s"] = float(os.environ["STEWARD_KILL_GRACE_S"])
-    if os.environ.get("STEWARD_PREFLIGHT_PYTHON", "").strip():
-        cfg["preflight_python"] = os.environ["STEWARD_PREFLIGHT_PYTHON"].strip()
+    if "STEWARD_PREFLIGHT_PYTHON" in os.environ:
+        # allow explicit "auto" and empty; only ignore unset
+        raw = os.environ["STEWARD_PREFLIGHT_PYTHON"]
+        if raw.strip() or raw == "":
+            # empty string means clear, but treat as not set -> keep file/default
+            if raw.strip():
+                cfg["preflight_python"] = raw.strip()
+    if os.environ.get("STEWARD_HERMES_ROOT", "").strip():
+        cfg["hermes_root"] = os.environ["STEWARD_HERMES_ROOT"].strip()
     if os.environ.get("STEWARD_LAUNCHER_DIR", "").strip():
         cfg["launcher_dir"] = os.environ["STEWARD_LAUNCHER_DIR"].strip()
     if os.environ.get("STEWARD_JOB_RECORDS_DIR", "").strip():
@@ -142,6 +150,60 @@ def launch_env(paths, cfg):
     env.update({k: str(v) for k, v in (cfg.get("launch_env") or {}).items()})
     return env
 
+
+def hermes_root_for_cfg(cfg):
+    raw = str(cfg.get("hermes_root") or "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    home = os.environ.get("HERMES_KANBAN_HOME", "").strip()
+    if home:
+        return os.path.join(os.path.abspath(os.path.expanduser(home)), "hermes-agent")
+    return ""
+
+def _prelude(hermes_root):
+    return (
+        "import os, sys; "
+        "os.environ.pop('PYTHONHOME', None); "
+        "os.environ.pop('PYTHONPATH', None); "
+        "os.environ.pop('VIRTUAL_ENV', None); "
+        f"sys.path.insert(0, {hermes_root!r}); "
+        "import hermes_bootstrap; "
+    )
+
+def resolve_hermes_runtime(cfg, env):
+    """Return (argv0, None) on success, (None, error) on failure.
+    error already starts with 'cannot resolve the Hermes runtime: '.
+    """
+    raw = str(cfg.get("preflight_python") or "").strip()
+    # explicit absolute path wins
+    if raw and raw != "auto":
+        if not os.path.isabs(raw):
+            return None, "cannot resolve the Hermes runtime: STEWARD_PREFLIGHT_PYTHON is not absolute: %r" % raw
+        if not os.path.isfile(raw):
+            return None, "cannot resolve the Hermes runtime: STEWARD_PREFLIGHT_PYTHON does not exist: %r" % raw
+        return raw, None
+    # auto: ask hermes
+    hermes_cmd = cfg.get("hermes_cmd") or ["hermes"]
+    argv = list(hermes_cmd) + ["--print-runtime-command"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None, "cannot resolve the Hermes runtime: --print-runtime-command timed out"
+    except OSError as exc:
+        return None, "cannot resolve the Hermes runtime: %s: %s" % (argv[0], exc.strerror or exc)
+    if proc.returncode != 0:
+        tail = (proc.stderr.strip().splitlines() or proc.stdout.strip().splitlines() or ["exit %d" % proc.returncode])[-1][:200]
+        return None, "cannot resolve the Hermes runtime: --print-runtime-command failed: %s" % tail
+    try:
+        command = json.loads(proc.stdout)
+    except ValueError as exc:
+        return None, "cannot resolve the Hermes runtime: --print-runtime-command did not return JSON: %s" % exc
+    if (not isinstance(command, list) or not command
+            or not all(isinstance(part, str) and "\x00" not in part for part in command)
+            or not os.path.isabs(command[0]) or not os.path.isfile(command[0])):
+        return None, "cannot resolve the Hermes runtime: --print-runtime-command returned an invalid runtime command: %r" % (command,)
+    return command[0], None
 
 # ------------------------------------------------------------------ preconditions
 def plugin_lists(text):
@@ -220,12 +282,19 @@ print("PREFLIGHT " + json.dumps({"hooks": ctx.hooks, "tools": len(ctx.tools)}))
 '''
 
 
-def preflight_python(cfg):
-    if cfg.get("preflight_python"):
-        return cfg["preflight_python"]
+def preflight_python(cfg, env=None):
+    """Backwards-compat: explicit path wins, else try auto resolution."""
+    raw = str(cfg.get("preflight_python") or "").strip()
+    if raw and raw != "auto":
+        return raw
+    if raw == "auto":
+        py, _ = resolve_hermes_runtime(cfg, env or os.environ)
+        if py:
+            return py
+        return None
     first = (cfg.get("hermes_cmd") or [""])[0]
     if os.path.basename(first).startswith("python"):
-        return first                     # the interpreter the run itself will use
+        return first
     return sys.executable or "python3"
 
 
@@ -286,20 +355,23 @@ def hermes_python(cfg, env=None):
     return None
 
 
-def hermes_guard_problems(steward_home, cfg, env):
+def hermes_guard_problems(steward_home, cfg, env, resolved_python=None, hermes_root=""):
     """Reasons Hermes itself would not have the guard hook loaded in a process
     started with this environment (empty list = Hermes reports it loaded)."""
-    python = hermes_python(cfg, env)
-    if not python:
-        return ["cannot ask Hermes whether it loads the guard plugin: no Python "
-                "interpreter is known for the command %r (set preflight_python in "
-                "runner.json)" % ((cfg.get("hermes_cmd") or [""])[0],)]
+    if resolved_python is not None:
+        python = resolved_python
+    else:
+        python, err = resolve_hermes_runtime(cfg, env)
+        if err:
+            return [err]
     home = os.path.abspath(os.path.expanduser(steward_home))
     child_env = dict(env)
     child_env["HERMES_HOME"] = home
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    prelude = _prelude(hermes_root) if hermes_root else ""
+    code = prelude + ASK_HERMES
     try:
-        proc = subprocess.run([python, "-c", ASK_HERMES, GUARD_PLUGIN],
+        proc = subprocess.run([python, "-I", "-c", code, GUARD_PLUGIN],
                               capture_output=True, text=True, env=child_env,
                               stdin=subprocess.DEVNULL, cwd=home,
                               timeout=float(cfg.get("preflight_timeout_s", 60)))
@@ -407,10 +479,18 @@ def guard_load_problems(steward_home, cfg=None, env=None):
                         "this launcher cannot read with certainty" % GUARD_PLUGIN)
     if problems:
         return problems
+    # resolve hermes_root and interpreter (once per tick)
+    hermes_root = hermes_root_for_cfg(cfg)
+    if not hermes_root or not os.path.isfile(os.path.join(hermes_root, "hermes_bootstrap.py")):
+        return ["cannot resolve the Hermes runtime: hermes_bootstrap.py not found under hermes_root %r" % hermes_root]
     child_env = dict(env or os.environ)
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    python, err = resolve_hermes_runtime(cfg, child_env)
+    if err:
+        return [err]
+    prelude = _prelude(hermes_root)
     try:
-        proc = subprocess.run([preflight_python(cfg), "-c", PREFLIGHT, plugin_dir],
+        proc = subprocess.run([python, "-I", "-c", prelude + PREFLIGHT, plugin_dir],
                               capture_output=True, text=True, env=child_env,
                               stdin=subprocess.DEVNULL, cwd=plugin_dir,
                               timeout=float(cfg.get("preflight_timeout_s", 30)))
@@ -430,7 +510,7 @@ def guard_load_problems(steward_home, cfg=None, env=None):
         return ["guard plugin does not load: %s" % tail]
     if GUARD_HOOK not in (report.get("hooks") or []):
         return ["guard plugin loads but registers no %s hook" % GUARD_HOOK]
-    return hermes_guard_problems(steward_home, cfg, child_env)
+    return hermes_guard_problems(steward_home, cfg, child_env, resolved_python=python, hermes_root=hermes_root)
 
 
 def mode_read_problem(paths):

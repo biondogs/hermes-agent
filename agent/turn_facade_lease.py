@@ -260,6 +260,39 @@ class DurableTurnLease:
             if agent._execution_thread_id is not None:
                 _set_interrupt(False, agent._execution_thread_id)
 
+    def _read_authority_via_db(self, expires_at, did_read, read_contention, had_contention, _is_contended):  # type: ignore[no-untyped-def]
+        """One attempt's db-reader leg. Returns (expires_at, did_read, read_contention, had_contention) or (\"__return__\", value) for early return."""
+        db = getattr(self, 'db', None)
+        reader = getattr(db, 'session_turn_lease_expires_at', None) if db is not None else None
+        if callable(reader):
+            try:
+                expires_at = reader(self._current_session_id(), self.holder)
+                did_read = True
+            except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried
+                if _is_contended(exc):
+                    read_contention = True
+                    had_contention = True
+                else:
+                    logger.debug("lease authority re-read via db reader failed", exc_info=True)
+                    return ("__return__", None)
+        elif db is not None and hasattr(db, '_read_one'):
+            try:
+                row = db._read_one("SELECT expires_at FROM session_turn_leases WHERE holder = ?", (self.holder,))
+                if row is not None:
+                    expires_at = float(row[0] if not hasattr(row, 'keys') else row['expires_at'])
+                did_read = True
+            except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried
+                if _is_contended(exc):
+                    read_contention = True
+                    had_contention = True
+                else:
+                    logger.debug("lease authority re-read via _read_one failed", exc_info=True)
+                    return ("__return__", None)
+        elif not read_contention:
+            self._consecutive_missing_row_graces = 0
+            return ("__return__", False)
+        return (expires_at, did_read, read_contention, had_contention)
+
     def _refresh_authority_from_db(self):  # type: ignore[no-untyped-def]  # tri-state: True=extended, False=not-extended, None=unknown(contention)
         """Re-read the committed expiry from the DB; if it is meaningfully later
         than our local deadline (e.g. gateway refreshed it during a second adopt
@@ -305,46 +338,11 @@ class DurableTurnLease:
                             # contention, so is_lock_contention is False, but the state is unknown, not definitive miss
                             return None
                 if not did_read:
-                    # No persistence or coordination read produced a definitive answer; try db reader
-                    db = getattr(self, 'db', None)
-                    reader = getattr(db, 'session_turn_lease_expires_at', None) if db is not None else None
-                    if callable(reader):
-                        try:
-                            expires_at = reader(self._current_session_id(), self.holder)
-                            did_read = True
-                        except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried
-                            if _is_contended(exc):
-                                read_contention = True
-                                had_contention = True
-                            else:
-                                logger.debug("lease authority re-read via db reader failed", exc_info=True)
-                                return None
-                    elif db is not None and hasattr(db, '_read_one'):
-                        try:
-                            row = db._read_one(
-                                "SELECT expires_at FROM session_turn_leases WHERE holder = ?",
-                                (self.holder,))
-                            if row is not None:
-                                expires_at = float(row[0] if not hasattr(row, 'keys') else row['expires_at'])
-                            did_read = True
-                        except Exception as exc:  # health: allow BLE001 -- DB re-read is best-effort; contention is retried
-                            if _is_contended(exc):
-                                read_contention = True
-                                had_contention = True
-                            else:
-                                logger.debug("lease authority re-read via _read_one failed", exc_info=True)
-                                return None
-                    else:
-                        # r59: readerless shape — but if a prior read raised StoreContention,
-                        # that contention is pending (did_read=False, read_contention=True);
-                        # do NOT conflate it with definitive miss; let the bounded-retry
-                        # block below handle it (r54 contention grace). Genuinely
-                        # readerless + no contention -> definitive miss (frozen row).
-                        if read_contention:
-                            pass
-                        else:
-                            self._consecutive_missing_row_graces = 0
-                            return False
+                    _res = self._read_authority_via_db(expires_at, did_read, read_contention, had_contention, _is_contended)
+                    if _res is not None and _res[0] == "__return__":
+                        # helper signals an early return: (\"__return__\", value)
+                        return _res[1]
+                    expires_at, did_read, read_contention, had_contention = _res  # type: ignore[assignment]
                 if read_contention:
                     # Boot writer still holds the lock — bounded retry, no storm
                     if read_attempts < max_read_attempts:

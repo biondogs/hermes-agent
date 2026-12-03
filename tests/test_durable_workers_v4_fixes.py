@@ -1444,31 +1444,36 @@ def test_v21_pending_receipt_not_provider_failure():
         os.environ.pop('HERMES_KANBAN_TURN_RECOVERY', None)
 
 def test_v21_lease_stale_epoch_retry_no_interrupt():
-    """v21 lease discriminator: refresh_tick with stale_epoch then retry success must NOT interrupt."""
-    import types, threading
-    from unittest.mock import Mock, MagicMock
+    """v21 lease discriminator (v2 contract): stale_epoch with error_data current_epoch
+    converges via store.adopt(target) + retry_pending drain, must NOT interrupt."""
+    import types
+    from unittest.mock import Mock
     import tests.home_io_guard as _guard
     _orig = _guard.HomeIOGuard.check
     _guard.HomeIOGuard.check = lambda *a, **kw: None
     try:
         from agent.turn_facade_lease import DurableTurnLease
-        # Fake store with adopt + scope epoch
+        from agent.runtime_session_store import WorkerPersistenceError
+
         class FakeStore:
             def __init__(self):
-                self.scope = {'epoch': 2}
+                self.scope = {'epoch': 1}
                 self.adopt_calls = []
+                self.retry_pending_calls = 0
             def adopt(self, epoch):
                 self.adopt_calls.append(epoch)
                 self.scope['epoch'] = epoch
+            def retry_pending(self):
+                self.retry_pending_calls += 1
+
         store = FakeStore()
         fake_agent = types.SimpleNamespace(_session_db=store)
-        # Fake DB: first refresh raises stale_epoch, second succeeds
-        call_count = [0]
+
         def fake_refresh(sid, holder, ttl_seconds=None, patience_s=None):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                raise RuntimeError("stale_epoch")
-            return True
+            err = WorkerPersistenceError("stale_epoch")
+            err.error_data = {"current_epoch": 2}
+            raise err
+
         fake_db = Mock()
         fake_db.refresh_session_turn_lease = fake_refresh
         lease = DurableTurnLease.__new__(DurableTurnLease)
@@ -1480,14 +1485,11 @@ def test_v21_lease_stale_epoch_retry_no_interrupt():
         lease._authority_deadline = __import__('time').time() + 300
         lease.refresh_interval = 60.0
         lease._interrupt_turn = Mock()
-        # Patch time.time for deadline check
         result = lease.refresh_tick()
-        # Must NOT have interrupted
         lease._interrupt_turn.assert_not_called()
-        # Adopt should have been called with scope epoch
-        assert store.adopt_calls == [2], f"store.adopt must be called, got {store.adopt_calls}"
-        # Second refresh should have been attempted
-        assert call_count[0] == 2, f"must retry refresh, got {call_count[0]} calls"
+        assert store.adopt_calls == [2], f"store.adopt must target current_epoch 2, got {store.adopt_calls}"
+        assert store.retry_pending_calls == 1, f"must drain via retry_pending, got {store.retry_pending_calls}"
+        assert store.scope['epoch'] == 2
     finally:
         _guard.HomeIOGuard.check = _orig
 

@@ -32,6 +32,66 @@ _REFRESH_WRITE_PATIENCE_S = 20.0
 _REFRESH_EXPIRY_MARGIN_S = 2.0
 
 
+def _extract_stale_epoch_target(exc):  # type: ignore[no-untyped-def]
+    """Extract current_epoch from a stale_epoch refusal.
+
+    Production wire carries it in error_data.current_epoch (message is bare
+    ``stale_epoch``); legacy paths baked it into the message text.
+    """
+    try:
+        data = getattr(exc, 'error_data', None)
+        if isinstance(data, dict):
+            cand = data.get('current_epoch', data.get('detail', ''))
+            if isinstance(cand, int):
+                return cand
+            if isinstance(cand, str):
+                import re as _re
+
+                mm = _re.search(r'current_epoch\s*=\s*(\d+)', cand)
+                if mm:
+                    return int(mm.group(1))
+    except Exception:  # health: allow BLE001 -- epoch extraction is best-effort; unparseable detail falls through to text parse
+        pass
+    try:
+        import re as _re
+
+        txt = str(exc) + " " + str(getattr(exc, 'detail', '') or '')
+        m = _re.search(r'current_epoch\s*=\s*(\d+)', txt)
+        if m:
+            return int(m.group(1))
+    except Exception:  # health: allow BLE001 -- text fallback is best-effort; unparseable text means no target
+        pass
+    return None
+
+
+def _reconcile_stale_epoch(lease, target_epoch, started):  # type: ignore[no-untyped-def]
+    """Adopt gateway current epoch and drain refused journal entry."""
+    agent = getattr(lease, 'agent', None)
+    store = getattr(agent, '_session_db', None) if agent is not None else None
+    if store is None or not hasattr(store, 'adopt'):
+        return False
+    try:
+        store.adopt(int(target_epoch))
+    except Exception:  # health: allow BLE001 -- adopt is best-effort; failure falls through
+        pass
+    try:
+        if hasattr(store, 'retry_pending'):
+            store.retry_pending()
+            lease._authority_deadline = started + LEASE_TTL_SECONDS
+            logger.info(
+                "Session turn lease refresh stale_epoch reconciled to epoch %s: %s",
+                target_epoch, lease._current_session_id(),
+            )
+            return True
+    except Exception:  # health: allow BLE001 -- retry_pending is best-effort; failure falls through
+        pass
+    logger.warning(
+        "Session turn lease refresh stale_epoch -- adopted to epoch %s, retry pending: %s",
+        target_epoch, lease._current_session_id(),
+    )
+    return False
+
+
 class DurableTurnLease:
     """An admitted session turn lease plus the periodic timers that keep it alive and watch the turn.
 
@@ -376,62 +436,15 @@ class DurableTurnLease:
             # Refresh the store epoch from the shared scope and retry once before
             # treating this as a lease loss.
             if 'stale_epoch' in str(exc):
-                try:
-                    agent = getattr(self, 'agent', None)
-                    store = getattr(agent, '_session_db', None) if agent is not None else None
-                    target_epoch = None
-                    # Production wire: error.data carries current_epoch (message is bare "stale_epoch")
+                target = _extract_stale_epoch_target(exc)
+                if target is not None:
                     try:
-                        data = getattr(exc, 'error_data', None)
-                        if isinstance(data, dict):
-                            cand = data.get('current_epoch', data.get('detail', ''))
-                            if isinstance(cand, int):
-                                target_epoch = cand
-                            elif isinstance(cand, str):
-                                import re as _re2
-                                mm = _re2.search(r'current_epoch\s*=\s*(\d+)', cand)
-                                if mm:
-                                    target_epoch = int(mm.group(1))
-                    except Exception:
+                        _reconcile_stale_epoch(self, target, started)
+                    except Exception:  # health: allow BLE001 -- reconcile is best-effort; failure falls through
                         pass
-                    # Legacy/fallback: detail baked into message text
-                    if target_epoch is None:
-                        try:
-                            import re as _re
-                            txt = str(exc) + " " + str(getattr(exc, 'detail', '') or '')
-                            m = _re.search(r'current_epoch\s*=\s*(\d+)', txt)
-                            if m:
-                                target_epoch = int(m.group(1))
-                        except Exception:
-                            pass
-                    if target_epoch is not None and store is not None and hasattr(store, 'adopt'):
-                        try:
-                            store.adopt(int(target_epoch))
-                        except Exception:
-                            pass
-                        # Drain the refused entry through the real store under the converged epoch
-                        try:
-                            if hasattr(store, 'retry_pending'):
-                                store.retry_pending()
-                                # If pending drained and row extended, check deadline
-                                self._authority_deadline = started + LEASE_TTL_SECONDS
-                                logger.info(
-                                    "Session turn lease refresh stale_epoch reconciled to epoch %s: %s",
-                                    target_epoch, self._current_session_id(),
-                                )
-                                return None
-                        except Exception:
-                            pass
-                        # Adopt succeeded even if drain deferred; next tick will land
-                        logger.warning(
-                            "Session turn lease refresh stale_epoch — adopted to epoch %s, retry pending: %s",
-                            target_epoch, self._current_session_id(),
-                        )
-                        return None
-                except Exception:
-                    pass
+                    return None
                 logger.warning(
-                    "Session turn lease refresh stale_epoch — adopted worker epoch refresh attempted: %s",
+                    "Session turn lease refresh stale_epoch -- adopted worker epoch refresh attempted: %s",
                     self._current_session_id(), exc_info=True,
                 )
                 return None

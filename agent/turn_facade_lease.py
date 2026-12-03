@@ -51,7 +51,7 @@ def _extract_stale_epoch_target(exc):  # type: ignore[no-untyped-def]
                 if mm:
                     return int(mm.group(1))
     except Exception:  # health: allow BLE001 -- epoch extraction is best-effort; unparseable detail falls through to text parse
-        pass
+        logger.debug("stale_epoch epoch extraction from error_data failed", exc_info=True)
     try:
         import re as _re
 
@@ -60,7 +60,7 @@ def _extract_stale_epoch_target(exc):  # type: ignore[no-untyped-def]
         if m:
             return int(m.group(1))
     except Exception:  # health: allow BLE001 -- text fallback is best-effort; unparseable text means no target
-        pass
+        logger.debug("stale_epoch epoch extraction from text failed", exc_info=True)
     return None
 
 
@@ -73,7 +73,7 @@ def _reconcile_stale_epoch(lease, target_epoch, started):  # type: ignore[no-unt
     try:
         store.adopt(int(target_epoch))
     except Exception:  # health: allow BLE001 -- adopt is best-effort; failure falls through
-        pass
+        logger.debug("stale_epoch adopt failed", exc_info=True)
     try:
         if hasattr(store, 'retry_pending'):
             store.retry_pending()
@@ -84,7 +84,7 @@ def _reconcile_stale_epoch(lease, target_epoch, started):  # type: ignore[no-unt
             )
             return True
     except Exception:  # health: allow BLE001 -- retry_pending is best-effort; failure falls through
-        pass
+        logger.debug("stale_epoch retry_pending failed", exc_info=True)
     logger.warning(
         "Session turn lease refresh stale_epoch -- adopted to epoch %s, retry pending: %s",
         target_epoch, lease._current_session_id(),

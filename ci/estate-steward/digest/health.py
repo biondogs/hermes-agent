@@ -94,14 +94,47 @@ def stall_counts(paths, start, end):
     return len(found), len(fixed)
 
 
+def alert_path(paths, now):
+    """Alert-path canary status line segment: reads alert-sink-selftest.json."""
+    import json as _json, os as _os, time as _time
+    from datetime import datetime as _dt, timezone as _tz
+    try:
+        from zoneinfo import ZoneInfo as _ZI
+        _ET2 = _ZI("America/New_York")
+    except Exception:
+        _ET2 = _tz.utc
+    sf = _os.environ.get("ALERT_SINK_SELFTEST_STATE") or _os.path.join(paths.home, "state", "alert-sink-selftest.json")
+    try:
+        with open(sf) as fh:
+            j = _json.load(fh)
+        tg_ok = bool(j.get("tg_ok"))
+        gh_ok = bool(j.get("gh_ok"))
+        checked = j.get("checked_at") or j.get("ts")
+        if isinstance(checked, (int, float)):
+            when = _dt.fromtimestamp(float(checked), _ET2).strftime("%H:%M")
+        else:
+            when = str(checked)[:5] if checked else "?"
+        if tg_ok and gh_ok:
+            return "alert path: Telegram OK \u00b7 GitHub OK (checked %s)" % when
+        parts = []
+        parts.append("Telegram %s" % ("OK" if tg_ok else "FAIL"))
+        parts.append("GitHub %s" % ("OK" if gh_ok else "FAIL"))
+        return "alert path: %s (checked %s)" % (" \u00b7 ".join(parts), when)
+    except FileNotFoundError:
+        return "alert path: not checked yet"
+    except Exception:
+        return "alert path: unknown"
+
+
 def health_line(paths, now, shadow):
     incidents = open_incidents(paths)
     if incidents:
         since, cause, step = incidents[0]
         more = " (and %d more problem%s)" % (len(incidents) - 1, "" if len(incidents) == 2 else "s") \
             if len(incidents) > 1 else ""
-        return "Steward health: DOWN since %s ET - %s%s. Next: %s." % (
-            _local(since, "%b %-d %H:%M"), cause.rstrip("."), more, step.rstrip("."))
+        ap = alert_path(paths, now)
+        return "Steward health: DOWN since %s ET - %s%s. Next: %s. %s" % (
+            _local(since, "%b %-d %H:%M"), cause.rstrip("."), more, step.rstrip("."), ap)
     start = now - common.DAY
     runs = launcher_runs(start)
     if runs is None:
@@ -111,5 +144,6 @@ def health_line(paths, now, shadow):
         launcher = "launcher last good run %s, runs since last digest %d ok / %d not ok" % (
             _local(last_ok, "%H:%M") if last_ok else "none in the last day", ok, bad)
     found, fixed = stall_counts(paths, start, now + 1)
-    return "Steward health: OK - %s, stalls found %d, fixed %d, handed off %d%s." % (
-        launcher, found, fixed, max(found - fixed, 0), " (shadow: nothing acts)" if shadow else "")
+    ap = alert_path(paths, now)
+    return "Steward health: OK - %s, stalls found %d, fixed %d, handed off %d%s. %s" % (
+        launcher, found, fixed, max(found - fixed, 0), " (shadow: nothing acts)" if shadow else "", ap)

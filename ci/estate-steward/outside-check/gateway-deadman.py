@@ -261,6 +261,7 @@ def main():
 # --dry-run prints the verdicts and changes nothing; --simulate-stale (the
 # gateway self-test) skips this part.
 # =============================================================================
+import sqlite3
 OC_STARTED = time.monotonic()    # the watch is measured from here, never on the wall clock
 OC_STATE = os.path.join(HERMES, "state", "outside-check-state.json")
 OC_CONFIG = os.environ.get("OUTSIDE_CHECK_CONFIG") or os.path.join(
@@ -282,6 +283,9 @@ OC_DEFAULTS = {
     "events_tail_bytes": 1048576,
     "journalctl_cmd": ["journalctl"],    # argv; tests and the twin point it at a stand-in
     "systemctl_cmd": ["systemctl"],
+    "feed_stale_s": 180,
+    "feed_state_path": "",       # "" = <estate_home>/steward/feed/estate/state.json
+    "feed_db_path": "",          # "" = <estate_home>/steward/feed/feed.db
 }
 # The most these settings may be: one invocation holds the crontab's flock for as
 # long as it lives, and the gateway check runs only when a new one starts.
@@ -533,6 +537,7 @@ def oc_step(now, cfg, st, home, act=True):
     invocation) and the other part is still judged in the same read."""
     parts, wakes = [], []
     for name, judge in (("collector", oc_collector), ("steward", oc_steward),
+                         ("feed", oc_feed),
                          ("health", oc_health)):
         try:
             text, wake = judge(now, cfg, st, home, act)
@@ -707,6 +712,10 @@ OC_REFUSALS = (              # (text inside the refusal, cause key, plain words)
 )
 OC_HUNG = "the steward's runs keep hanging until the 15-minute stop"
 
+# Feed part (MONITOR-PLAN v2 W4/W6): watches feedd's stamp/lag
+OC_TAG_FEED = "feed-stale-or-lag"
+OC_FEED_STALE_S = 180  # readers treat export older than this as stale (W2)
+
 
 def oc_local(ts):
     try:
@@ -822,6 +831,155 @@ def oc_fallback(home, found, unknown):
             cause=err.strip()[:120],
             step="ask default or sw-devops to check the steward collector's sender setting")
 
+
+
+def oc_feed_read(cfg, home, now):
+    """Read feedd state: (generated_at, {board: lag}, error). Prefers JSON, falls back to DB."""
+    # JSON first
+    sp = cfg.get("feed_state_path") or os.path.join(home, "steward", "feed", "estate", "state.json")
+    try:
+        with open(sp) as f:
+            j = json.load(f)
+        if isinstance(j, dict):
+            ga = j.get("generated_at")
+            # generated_at may be epoch float or ISO string
+            gen = None
+            if isinstance(ga, (int, float)):
+                gen = float(ga)
+            elif isinstance(ga, str):
+                try:
+                    s = ga.strip()
+                    if s.endswith("Z"):
+                        s = s[:-1] + "+00:00"
+                    dt = datetime.datetime.fromisoformat(s)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=datetime.timezone.utc)
+                    gen = dt.timestamp()
+                except Exception:
+                    pass
+            # per-board lag: look for boards dict or top-level lag
+            lags = {}
+            boards = j.get("boards") or j.get("per_board") or {}
+            if isinstance(boards, dict):
+                for k, v in boards.items():
+                    if isinstance(v, dict):
+                        lag = v.get("lag") if "lag" in v else v.get("lag_events")
+                        if isinstance(lag, (int, float)):
+                            lags[k] = int(lag)
+                    elif isinstance(v, (int, float)):
+                        lags[k] = int(v)
+            # also support top-level lag field
+            if not lags and "lag" in j:
+                try:
+                    lags["_"] = int(j["lag"])
+                except Exception:
+                    pass
+            if gen is not None:
+                return gen, lags, ""
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        return None, {}, "feed state unreadable: %s" % e
+    # DB fallback
+    dbp = cfg.get("feed_db_path") or os.path.join(home, "steward", "feed", "feed.db")
+    try:
+        if not os.path.exists(dbp):
+            return None, {}, "no feed state (no JSON, no DB)"
+        conn = sqlite3.connect(dbp)
+        try:
+            row = conn.execute("SELECT last_tick_at, last_error FROM monitor_health WHERE id=1").fetchone()
+            if row and row[0]:
+                gen = float(row[0])
+                # try per-board lag from board_cursor lag column if exists, else skip
+                lags = {}
+                try:
+                    for br, lag in conn.execute("SELECT board, last_event_id FROM board_cursor").fetchall():
+                        lags[br] = 0  # DB path has no lag concept; treat as 0 when ticking
+                except Exception:
+                    pass
+                return gen, lags, ""
+        finally:
+            conn.close()
+        return None, {}, "feed DB has no tick"
+    except Exception as e:
+        return None, {}, "feed DB unreadable: %s" % e
+
+
+def oc_clear_streak(st, key, proof):
+    """Generic 2-consecutive clear proof. key e.g. 'feed:lag', proof bool. Returns True when ready to clear."""
+    bucket = st.setdefault("_clear_streak", {})
+    rec = bucket.setdefault(key, {"n": 0})
+    if proof:
+        rec["n"] = rec.get("n", 0) + 1
+    else:
+        rec["n"] = 0
+    return rec["n"] >= 2
+
+def oc_feed(now, cfg, st, home, act):
+    """Feed part: watches feedd tick/lag. Returns (summary, wake)."""
+    gen, lags, err = oc_feed_read(cfg, home, now)
+    stale_s = float(cfg.get("feed_stale_s") or 180)
+    # decide if feed is down: stale or lag !=0
+    down = False
+    reason = ""
+    if err and "no feed state" in err:
+        # No feed installed yet: not an incident, just unknown
+        summary = "feed not installed"
+        # reset streak
+        st.get("_clear_streak", {}).pop("feed", None)
+        return summary, None
+    if err:
+        down = True
+        reason = err
+    elif gen is None:
+        down = True
+        reason = "feed has no generated_at"
+    elif now - gen > stale_s:
+        down = True
+        reason = "feed stale: generated_at %s ago (%s)" % (oc_span(now - gen), oc_iso(gen))
+    else:
+        # check lag
+        bad = [(k, v) for k, v in lags.items() if v != 0]
+        if bad:
+            down = True
+            reason = "feed lag on %s" % ", ".join("%s=%s" % kv for kv in sorted(bad))
+    # proof for clearing: fresh and lag 0 on every known board
+    proof = (not down and gen is not None and now - gen <= stale_s)
+    # manage incident with 2-consecutive proof
+    tag = OC_TAG_FEED
+    inc_key = "feed|lag"
+    book = st.setdefault("incidents", {})
+    if down:
+        # new or existing: reset clear streak
+        st.setdefault("_clear_streak", {}).pop("feed", None)
+        if inc_key not in book and act:
+            det = dict(since=gen or now, what="The estate feed (feedd) is not ticking cleanly", cause=reason, step="ask default or sw-devops to check feedd")
+            book[inc_key] = dict(det, alerted_at=now)
+            run_sink(["--tag", tag, "--channel", "both", "--title", "ESTATE FEED NOT TICKING (outside check)", "--body", "%s. Since %s. Cause: %s. Next: %s." % (det["what"], oc_when(det["since"]), det["cause"], det["step"])])
+            log("outside-check ALERT sent: feed: %s" % reason)
+        elif inc_key in book and act and oc_remind_due(book[inc_key], now):
+            oc_send(book[inc_key], ("feed", "lag"), True)
+            book[inc_key]["reminders"] = (book[inc_key].get("reminders") or [])[-8:] + [now]
+        summary = "feed DOWN: %s" % reason
+        return summary, (gen + stale_s if gen else now + stale_s)
+    else:
+        # not down: maybe clear if we have an open incident and proof 2x
+        if inc_key in book:
+            if oc_clear_streak(st, "feed", proof):
+                inc = book.pop(inc_key)
+                st.get("_clear_streak", {}).pop("feed", None)
+                if act:
+                    line = "outside check: back to normal. %s (since %s) is no longer happening." % (inc["what"], oc_when(inc["since"]))
+                    run_sink(["--tag", tag, "--channel", "both", "--title", "ESTATE FEED BACK TO NORMAL (outside check)", "--body", line, "--close", "--close-body", line])
+                    log("outside-check CLEARED: %s" % inc["what"])
+                summary = "feed ok (cleared)"
+            else:
+                summary = "feed ok (1/2 clear proof, need 2)"
+                # keep incident open
+                return summary, (gen + stale_s if gen else None)
+        else:
+            summary = "feed ok"
+        return summary, (gen + stale_s if gen else None)
 
 def oc_findings(now, cfg, st, home):
     """-> ({(part, cause): details}, {(part, cause) that could not be judged}). Counts are

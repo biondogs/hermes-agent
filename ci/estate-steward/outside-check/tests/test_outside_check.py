@@ -430,7 +430,7 @@ class AlertOnly(unittest.TestCase):
 
     def test_no_import_beyond_the_live_files(self):
         self.assertEqual(re.findall(r"^\s*(?:import|from)\s+\S+", self.added, re.M),
-                         ["        from zoneinfo"])            # stdlib, for America/New_York
+                         ["import sqlite3", "        from zoneinfo"])            # stdlib, for America/New_York + feed DB
 
 
 if __name__ == "__main__":

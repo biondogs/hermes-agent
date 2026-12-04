@@ -1,0 +1,6 @@
+# Daily alert-path canary — DRAFT, not installed (fleet change via kanban-board-architect)
+# Tests both alert channels without paging the operator. On failure, pages via the other channel.
+# Installed as: (crontab -l; cat crontab.canary.example) | crontab -
+# Requires: alert-sink.sh with --selftest (see alert-sink-selftest.DRAFT.md)
+SHELL=/bin/bash
+0 9 * * * /home/arch/.hermes/scripts/alert-sink.sh --selftest >> /home/arch/.hermes/logs/alert-sink-selftest.log 2>&1

@@ -48,13 +48,40 @@ CLEAR_PATTERNS = re.compile(
     re.I,
 )
 
+# Bookkeeping / non-progress: do not reset the silent-progress timer.
+# Feedd's read_board_state() treats these (plus bare heartbeat) as liveness-only.
+NON_PROGRESS_KINDS = {
+    "archive_worker_termination", "assigned", "attached", "attachment",
+    "block_loop_detected", "child_created", "claim_extended", "claim_rejected",
+    "comment", "complete", "completion_blocked_hallucination",
+    "completion_blocked_missing_successor", "decomposed", "drain_refused",
+    "edited", "imported", "model_override_set", "protocol_violation",
+    "rate_limited", "reconciled", "reprioritized", "skipped_nonspawnable",
+    "specified", "status", "status_change", "status_corrected",
+    "successor_recheck_fired", "successor_waived", "successor_wake_fired",
+    "successor_wake_skipped", "suspected_hallucinated_references",
+    "terminal_worker_reaped", "tip_scratch_workspace", "unarchived", "unlinked",
+    "workspace_cleanup_deferred_shared", "worker_result",
+}
+
 KNOWN_STATUSES = {"todo", "ready", "running", "blocked", "scheduled", "triage", "done", "archived", "review"}
 KNOWN_EVENT_KINDS = {
-    "created", "promoted", "claimed", "spawned", "worker_bound", "owner_admitted",
-    "completed", "blocked", "unblocked", "scheduled", "dependency_wait", "crashed",
-    "worker_lost", "timed_out", "gave_up", "reclaimed", "review_requested",
-    "changes_requested", "archived", "successor_created", "linked", "heartbeat",
-    "commented", "respawn_guarded",
+    "archive_worker_termination", "archived", "assigned", "attached", "attachment",
+    "block_loop_detected", "blocked", "changes_requested", "child_created",
+    "claim_extended", "claim_rejected", "claimed", "comment", "commented",
+    "complete", "completed", "completion_blocked_hallucination",
+    "completion_blocked_missing_successor", "crashed", "created", "decomposed",
+    "dependency_wait", "drain_refused", "edited", "gave_up", "heartbeat",
+    "imported", "linked", "model_override_set", "owner_admitted", "promoted",
+    "protocol_violation", "rate_limited", "reclaimed", "reconciled",
+    "reprioritized", "respawn_guarded", "review_requested", "scheduled",
+    "skipped_nonspawnable", "specified", "spawned", "status", "status_change",
+    "status_corrected", "successor_created", "successor_recheck_fired",
+    "successor_waived", "successor_wake_fired", "successor_wake_skipped",
+    "suspected_hallucinated_references", "terminal_worker_reaped",
+    "timed_out", "tip_scratch_workspace", "unarchived", "unblocked", "unlinked",
+    "worker_bound", "worker_lost", "worker_result",
+    "workspace_cleanup_deferred_shared",
 }
 
 

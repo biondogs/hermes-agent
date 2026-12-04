@@ -392,3 +392,86 @@ def test_f13_inotify_filter_bounds_storm():
     from inotify import Inotify as _Inot
     ino = _Inot(); ino.fd = -1
     assert ino.drain() is None
+
+# F14: all 37 live census kinds must not be unknown(new-kind); virgin kind still alarms
+def test_f14_all_live_kinds_known():
+    from classify import classify as _cl, KNOWN_EVENT_KINDS
+    live_kinds = [
+        "archive_worker_termination","assigned","attached","attachment","block_loop_detected",
+        "child_created","claim_extended","claim_rejected","comment","complete",
+        "completion_blocked_hallucination","completion_blocked_missing_successor","decomposed",
+        "drain_refused","edited","imported","model_override_set","protocol_violation",
+        "rate_limited","reconciled","reprioritized","skipped_nonspawnable","specified",
+        "status","status_change","status_corrected","successor_recheck_fired","successor_waived",
+        "successor_wake_fired","successor_wake_skipped","suspected_hallucinated_references",
+        "terminal_worker_reaped","tip_scratch_workspace","unarchived","unlinked",
+        "workspace_cleanup_deferred_shared","worker_result",
+    ]
+    assert len(live_kinds) == 37
+    for k in live_kinds:
+        assert k in KNOWN_EVENT_KINDS, f"{k} missing from KNOWN_EVENT_KINDS"
+        c = {"status":"blocked","block_kind":"needs_input","block_reason":"x","status_since":NOW-10,"last_event_kind":k,"last_event_at":NOW}
+        phase, reason = _cl(c, now=NOW)
+        assert "unknown(new-kind" not in reason, f"{k} still unknown: {phase} {reason}"
+
+def test_f14_bookkeeping_not_unknown():
+    from classify import classify as _cl
+    for status, exp_phase in [("blocked","waiting"), ("todo","moving"), ("ready","moving")]:
+        c = {"status":status,"last_event_kind":"attached","last_event_at":NOW,"status_since":NOW-10,"block_kind":"needs_input" if status=="blocked" else "","block_reason":"x" if status=="blocked" else ""}
+        phase,_ = _cl(c, now=NOW)
+        assert phase == exp_phase, f"attached+{status} gave {phase} expected {exp_phase}"
+
+def test_f14_virgin_kind_still_unknown():
+    from classify import classify as _cl
+    virgin = "quxarblor_nebula"
+    c = {"status":"running","last_event_kind":virgin,"last_event_at":NOW}
+    phase, reason = _cl(c, now=NOW)
+    assert phase=="unknown" and f"unknown(new-kind:{virgin})" in reason
+
+def test_f14_checker_regex_covers_all_known():
+    """F1 regression: installed W3(c) checker's first-brace regex must see every kind."""
+    import re, pathlib
+    src = pathlib.Path(__file__).parent.parent.joinpath("classify.py").read_text()
+    m = re.search(r"KNOWN_EVENT_KINDS\s*=\s*\{([^}]+)\}", src, re.DOTALL)
+    assert m, "KNOWN_EVENT_KINDS brace regex did not match classify.py"
+    visible = set(re.findall(r'"(\w+)"', m.group(1)))
+    from classify import KNOWN_EVENT_KINDS
+    assert visible == KNOWN_EVENT_KINDS, f"checker-visible {len(visible)} != KNOWN {len(KNOWN_EVENT_KINDS)}: missing {KNOWN_EVENT_KINDS - visible} extra {visible - KNOWN_EVENT_KINDS}"
+
+def test_f14_heartbeat_with_note_is_progress():
+    """F2 regression: heartbeat carrying a note must be progress (moving, not stalled)."""
+    import tempfile, sqlite3, pathlib as _pl, importlib.util as _ilu
+    with tempfile.TemporaryDirectory() as td:
+        td = _pl.Path(td)
+        db = td / "board.db"
+        conn = sqlite3.connect(db)
+        conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT);")
+        conn.execute("INSERT INTO tasks(id,status) VALUES ('t1','running')")
+        # old progress 7200s ago, heartbeat with note 60s ago
+        conn.execute("INSERT INTO task_events(task_id,kind,payload,created_at) VALUES ('t1','claimed','', ?)", (NOW - 7200,))
+        conn.execute("INSERT INTO task_events(task_id,kind,payload,created_at) VALUES ('t1','heartbeat','{\"note\":\"Root cause found\"}', ?)", (NOW - 60,))
+        conn.commit(); conn.close()
+        spec = _ilu.spec_from_file_location('feedd_hb', str(_pl.Path(__file__).parent.parent / 'feedd.py'))
+        mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+        cards = mod.read_board_state(db)
+        assert len(cards) == 1
+        c = cards[0]
+        assert c["last_progress_at"] == NOW - 60, f"heartbeat-with-note must set last_progress_at: {c}"
+        from classify import classify as _cl
+        phase, reason = _cl(c, now=NOW)
+        assert phase == "moving", f"heartbeat-with-note card must be moving, got {phase} {reason}"
+        # bare heartbeat must NOT be progress: last_progress should be the older claimed event
+        conn = sqlite3.connect(db)
+        conn.execute("DELETE FROM task_events WHERE kind='heartbeat'")
+        conn.execute("INSERT INTO task_events(task_id,kind,payload,created_at) VALUES ('t1','heartbeat','', ?)", (NOW - 60,))
+        conn.commit(); conn.close()
+        spec2 = _ilu.spec_from_file_location('feedd_hb2', str(_pl.Path(__file__).parent.parent / 'feedd.py'))
+        mod2 = _ilu.module_from_spec(spec2); spec2.loader.exec_module(mod2)
+        cards2 = mod2.read_board_state(db)
+        c2 = cards2[0]
+        assert c2.get("last_progress_at") == NOW - 7200, f"bare heartbeat must not advance progress: {c2}"
+
+def test_f14_heartbeat_not_in_non_progress():
+    """F2: heartbeat must not be classified as NON_PROGRESS_KINDS."""
+    from classify import NON_PROGRESS_KINDS
+    assert "heartbeat" not in NON_PROGRESS_KINDS

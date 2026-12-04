@@ -159,6 +159,8 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
     epoch = get_epoch(conn)
     per_board_cards: dict[str, list[dict]] = {}
     failed_boards: set[str] = set()
+    board_configs: dict[str, str] = {}
+    fingerprint_alarms: list[str] = []
     # per-tick schema_version probe
     for board, db_path in boards.items():
         try:
@@ -179,21 +181,52 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
                 pass
             failed_boards.add(board)
             continue
+        board_configs.setdefault(board, "config: ok")
         try:
             fp = board_fingerprint(db_path)
             try:
                 ino = db_path.stat().st_ino
             except Exception:
                 ino = None
-            conn.execute("INSERT OR REPLACE INTO board_cursor(board, db_path, db_inode) VALUES (?,?,?)", (board, str(db_path), ino))
-        except Exception:
-            pass
+            prev_fp = None
+            try:
+                r = conn.execute("SELECT fingerprint FROM board_cursor WHERE board=?", (board,)).fetchone()
+                if r:
+                    prev_fp = r[0]
+            except Exception:
+                prev_fp = None
+            if prev_fp is not None and fp != prev_fp:
+                try:
+                    conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"fingerprint mismatch {board}: {prev_fp} -> {fp}",))
+                    conn.execute("DELETE FROM card_state WHERE board=?", (board,))
+                    bump_epoch(conn)
+                    fingerprint_alarms.append(f"board {board} fingerprint changed {prev_fp} -> {fp}")
+                except Exception:
+                    pass
+            conn.execute("INSERT OR REPLACE INTO board_cursor(board, db_path, db_inode, fingerprint) VALUES (?,?,?,?)", (board, str(db_path), ino, fp))
+        except Exception as e:
+            try:
+                conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"fingerprint error {board}: {e}",))
+            except Exception:
+                pass
         try:
             cfg = load_boardcfg(board, str(db_path.parent if hasattr(db_path, 'parent') else "."))
             if not cfg.valid:
                 conn.execute("UPDATE monitor_health SET last_error=? WHERE id=1", (f"config invalid {board}: {cfg.error}",))
-        except Exception:
-            pass
+                board_configs[board] = f"config: board-feed.yaml rejected ({cfg.error}) \u2192 defaults"
+            else:
+                if cfg.error == "absent":
+                    board_configs[board] = "config: absent \u2192 defaults"
+                elif cfg.error:
+                    board_configs[board] = f"config: {cfg.error} \u2192 defaults"
+                else:
+                    board_configs[board] = "config: ok"
+        except Exception as e:
+            try:
+                conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"config load error {board}: {e}",))
+            except Exception:
+                pass
+            board_configs[board] = f"config error {board}: {e} \u2192 defaults"
     conn.commit()
 
     now = time.time()
@@ -226,8 +259,19 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
             export_board(feed_root, board, per_board_cards[board], epoch)
             conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (str(e),))
 
-    # Build truthful health object (F10: must expose blind-feed signals)
-    unknown_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("phase") == "unknown")
+    # Build truthful health object (F10: must expose blind-feed signals) — v2 split
+    unknown_count = 0
+    unknown_kind_count = 0
+    for cards in per_board_cards.values():
+        for c in cards:
+            if c.get("phase") != "unknown":
+                continue
+            reason = c.get("reason") or ""
+            tid = c.get("task_id") or ""
+            if reason.startswith("unknown(board") or tid in ("_board_error", "_error"):
+                unknown_count += 1
+            else:
+                unknown_kind_count += 1
     board_error_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("task_id") == "_board_error")
     try:
         errors_total = conn.execute("SELECT errors_total FROM monitor_health WHERE id=1").fetchone()
@@ -238,11 +282,18 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
         "boards_expected": len(boards),
         "boards_seen": len(per_board_cards),
         "unknown_count": unknown_count,
+        "unknown_kind_count": unknown_kind_count,
         "board_error_count": board_error_count,
         "errors_total": errors_total,
         "max_lag_s": 0,
     }
-    export_estate(feed_root, per_board_cards, epoch, health=health)
+    extras = {}
+    if board_configs:
+        extras["board_configs"] = board_configs
+    if fingerprint_alarms:
+        extras["fingerprint_alarms"] = fingerprint_alarms
+        health["fingerprint_mismatch"] = True
+    export_estate(feed_root, per_board_cards, epoch, health=health, extras=extras if extras else None)
     conn.execute("UPDATE monitor_health SET last_tick_at=?, boards=?, events_total=COALESCE(events_total,0) WHERE id=1", (now, len(boards)))
     conn.commit()
     conn.close()
@@ -267,6 +318,9 @@ def main():
 
     inot = Inotify()
     boards = discover_boards()
+    # R2-5: wire startup schema probe (loud fail instead of silent per-tick degrade)
+    for b, p in boards.items():
+        probe_board_schema(p)
     for b, p in boards.items():
         inot.add_watch(str(p.parent))
     inot.add_watch(str(DISCOVER_ROOT / "boards"))

@@ -52,6 +52,19 @@ def cmd_summary(args):
             # per-board file shape
             counts = st.get("counts", {})
             print(f"  counts moving={counts.get('moving',0)} waiting={counts.get('waiting',0)} stalled={counts.get('stalled',0)}")
+        # per-board config surface (R2-6)
+        bcfgs = st.get("board_configs")
+        if isinstance(bcfgs, dict):
+            for b, msg in bcfgs.items():
+                print(f"  {b}: {msg}")
+        # fingerprint alarms surface
+        alarms = st.get("fingerprint_alarms")
+        if isinstance(alarms, list) and alarms:
+            for a in alarms:
+                print(f"  alarm: {a}")
+        health = st.get("health")
+        if isinstance(health, dict) and health.get("fingerprint_mismatch"):
+            print("  fingerprint_mismatch alarm active")
     return 0
 
 def cmd_stalled(args):

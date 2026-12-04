@@ -130,6 +130,13 @@ def test_t18_unknown_keys_rejected():
         assert cfg.valid is False and "unknown key" in cfg.error
 
 def test_t18_clamping():
+    # requires PyYAML for nested thresholds; skip loudly if absent
+    try:
+        import yaml  # noqa: F401
+        has_yaml = True
+    except ImportError:
+        import pytest
+        pytest.skip("PyYAML not installed — nested thresholds require it")
     with tempfile.TemporaryDirectory() as td:
         td=Path(td)
         # 10x default -> clamped to 4x
@@ -188,3 +195,68 @@ def test_real_schema_select():
         _spec2=_ilu2.spec_from_file_location('feedd_real', str(_pl.Path(__file__).parent.parent / 'feedd.py')); _mod2=_ilu2.module_from_spec(_spec2); _spec2.loader.exec_module(_mod2)
         cards = _mod2.read_board_state(td/"real.db")
         assert len(cards)==1 and cards[0]["task_id"]=="t1", f"read_board_state failed on real schema: {cards}"
+
+def test_health_split_unknown_vs_board_error():
+    """R2-1 regression: unknown(new-kind:worker_result) must NOT count toward health unknown_count."""
+    import tempfile, sqlite3, pathlib as _pl2, importlib.util as _ilu3, json as _json
+    with tempfile.TemporaryDirectory() as td:
+        td=_pl2.Path(td)
+        board_db = td/"board.db"
+        conn=sqlite3.connect(board_db)
+        conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT);")
+        # scheduled with worker_result last event -> classify unknown(new-kind:worker_result)
+        conn.execute("INSERT INTO tasks(id,status,assignee) VALUES ('t1','scheduled','a')")
+        conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','worker_result', 1700000000)")
+        conn.commit(); conn.close()
+        _spec3=_ilu3.spec_from_file_location('feedd_health', str(_pl2.Path(__file__).parent.parent / 'feedd.py')); _mod3=_ilu3.module_from_spec(_spec3); _spec3.loader.exec_module(_mod3)
+        feed_root = td/"feed"
+        feed_db = feed_root/"feed.db"
+        _mod3.tick_once(feed_db, feed_root, {"testboard": board_db})
+        estate = _json.loads((feed_root/"estate"/"state.json").read_text())
+        health = estate.get("health") or {}
+        assert health.get("unknown_count") == 0, f"benign unknown(new-kind) must not count toward unknown_count, got {health}"
+        assert health.get("unknown_kind_count", 0) > 0, f"benign unknown must count toward unknown_kind_count, got {health}"
+        # verify estate boards seen
+        assert health.get("boards_expected") == 1 and health.get("boards_seen") == 1
+
+def test_config_surface_in_estate():
+    """R2-6: config invalid must surface in estate/state.json board_configs."""
+    import tempfile, sqlite3, pathlib as _pl3, importlib.util as _ilu4, json as _json2
+    with tempfile.TemporaryDirectory() as td:
+        td=_pl3.Path(td)
+        board_db = td/"board.db"
+        conn=sqlite3.connect(board_db); conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT); INSERT INTO tasks(id,status) VALUES ('t1','todo');"); conn.commit(); conn.close()
+        # create invalid board-feed.yaml alongside board DB parent
+        (td/"board-feed.yaml").write_text("version: 1\ntreshold: 123\n")
+        _spec4=_ilu4.spec_from_file_location('feedd_cfg', str(_pl3.Path(__file__).parent.parent / 'feedd.py')); _mod4=_ilu4.module_from_spec(_spec4); _spec4.loader.exec_module(_mod4)
+        feed_root = td/"feed"
+        feed_db = feed_root/"feed.db"
+        _mod4.tick_once(feed_db, feed_root, {"testboard": board_db})
+        estate = _json2.loads((feed_root/"estate"/"state.json").read_text())
+        bcfgs = estate.get("board_configs")
+        assert isinstance(bcfgs, dict) and "testboard" in bcfgs and "treshold" in bcfgs["testboard"], f"config surface missing: {estate}"
+
+def test_fingerprint_stored_and_mismatch_alarm():
+    """R2-4/F6: fingerprint stored in board_cursor and mismatch triggers alarm."""
+    import tempfile, sqlite3, pathlib as _pl4, importlib.util as _ilu5, json as _json3
+    with tempfile.TemporaryDirectory() as td:
+        td=_pl4.Path(td)
+        board_db = td/"board.db"
+        conn=sqlite3.connect(board_db); conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT); INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','created', 1000);"); conn.commit(); conn.close()
+        _spec5=_ilu5.spec_from_file_location('feedd_fp', str(_pl4.Path(__file__).parent.parent / 'feedd.py')); _mod5=_ilu5.module_from_spec(_spec5); _spec5.loader.exec_module(_mod5)
+        feed_root = td/"feed"
+        feed_db = feed_root/"feed.db"
+        _mod5.tick_once(feed_db, feed_root, {"testboard": board_db})
+        # verify fingerprint stored
+        c2=sqlite3.connect(feed_db); row=c2.execute("SELECT fingerprint FROM board_cursor WHERE board='testboard'").fetchone(); c2.close()
+        assert row and row[0], f"fingerprint not stored: {row}"
+        fp1=row[0]
+        # mutate board to change fingerprint
+        conn=sqlite3.connect(board_db); conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t2','created', 2000)"); conn.commit(); conn.close()
+        _mod5.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c3=sqlite3.connect(feed_db); row2=c3.execute("SELECT fingerprint FROM board_cursor WHERE board='testboard'").fetchone(); err=c3.execute("SELECT errors_total, last_error FROM monitor_health WHERE id=1").fetchone(); c3.close()
+        assert row2 and row2[0] != fp1, f"fingerprint should change after mutation"
+        assert err and err[0] and err[0] >= 1 and "fingerprint mismatch" in (err[1] or ""), f"mismatch should increment errors_total and last_error: {err}"
+        estate=_json3.loads((feed_root/"estate"/"state.json").read_text())
+        assert "fingerprint_alarms" in estate or estate.get("health",{}).get("fingerprint_mismatch"), f"exported alarm missing: {estate}"
+

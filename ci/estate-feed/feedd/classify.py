@@ -49,13 +49,31 @@ CLEAR_PATTERNS = re.compile(
 )
 
 KNOWN_STATUSES = {"todo", "ready", "running", "blocked", "scheduled", "triage", "done", "archived", "review"}
+# Bookkeeping / non-progress: do not reset the silent-progress timer.
+# Feedd's read_board_state() treats these (plus bare heartbeat) as liveness-only.
+NON_PROGRESS_KINDS = {
+    "heartbeat",
+    "attached", "attachment",
+    "worker_result",
+    "successor_wake_skipped", "successor_wake_fired", "successor_recheck_fired", "successor_waived",
+    "workspace_cleanup_deferred_shared",
+    "terminal_worker_reaped", "archive_worker_termination",
+    "suspected_hallucinated_references", "completion_blocked_hallucination", "completion_blocked_missing_successor",
+    "rate_limited", "block_loop_detected",
+    "assigned", "skipped_nonspawnable", "unlinked", "decomposed", "drain_refused",
+    "child_created", "claim_extended", "claim_rejected", "comment", "commented",
+    "complete", "edited", "imported", "model_override_set", "protocol_violation",
+    "reconciled", "reprioritized", "specified", "status", "status_change", "status_corrected",
+    "tip_scratch_workspace", "unarchived",
+}
+
 KNOWN_EVENT_KINDS = {
     "created", "promoted", "claimed", "spawned", "worker_bound", "owner_admitted",
     "completed", "blocked", "unblocked", "scheduled", "dependency_wait", "crashed",
     "worker_lost", "timed_out", "gave_up", "reclaimed", "review_requested",
     "changes_requested", "archived", "successor_created", "linked", "heartbeat",
     "commented", "respawn_guarded",
-}
+} | NON_PROGRESS_KINDS
 
 
 def classify(card: dict, now: float | None = None) -> tuple[str, str]:

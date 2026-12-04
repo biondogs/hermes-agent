@@ -392,3 +392,40 @@ def test_f13_inotify_filter_bounds_storm():
     from inotify import Inotify as _Inot
     ino = _Inot(); ino.fd = -1
     assert ino.drain() is None
+
+# F14: all 37 live census kinds must not be unknown(new-kind); virgin kind still alarms
+def test_f14_all_live_kinds_known():
+    from classify import classify as _cl, KNOWN_EVENT_KINDS
+    # 37 census-unknown kinds (from live_kinds_census.out)
+    live_kinds = [
+        "archive_worker_termination","assigned","attached","attachment","block_loop_detected",
+        "child_created","claim_extended","claim_rejected","comment","complete",
+        "completion_blocked_hallucination","completion_blocked_missing_successor","decomposed",
+        "drain_refused","edited","imported","model_override_set","protocol_violation",
+        "rate_limited","reconciled","reprioritized","skipped_nonspawnable","specified",
+        "status","status_change","status_corrected","successor_recheck_fired","successor_waived",
+        "successor_wake_fired","successor_wake_skipped","suspected_hallucinated_references",
+        "terminal_worker_reaped","tip_scratch_workspace","unarchived","unlinked",
+        "workspace_cleanup_deferred_shared","worker_result",
+    ]
+    assert len(live_kinds) == 37
+    for k in live_kinds:
+        assert k in KNOWN_EVENT_KINDS, f"{k} missing from KNOWN_EVENT_KINDS"
+        c = {"status":"blocked","block_kind":"needs_input","block_reason":"x","status_since":NOW-10,"last_event_kind":k,"last_event_at":NOW}
+        phase, reason = _cl(c, now=NOW)
+        assert "unknown(new-kind" not in reason, f"{k} still unknown: {phase} {reason}"
+
+def test_f14_bookkeeping_not_unknown():
+    from classify import classify as _cl
+    # newest event is bookkeeping but status determines phase
+    for status, exp_phase in [("blocked","waiting"), ("todo","moving"), ("ready","moving")]:
+        c = {"status":status,"last_event_kind":"attached","last_event_at":NOW,"status_since":NOW-10,"block_kind":"needs_input" if status=="blocked" else "","block_reason":"x" if status=="blocked" else ""}
+        phase,_ = _cl(c, now=NOW)
+        assert phase == exp_phase or phase != "unknown", f"attached+{status} gave unknown {phase}"
+
+def test_f14_virgin_kind_still_unknown():
+    from classify import classify as _cl
+    virgin = "quxarblor_nebula"
+    c = {"status":"running","last_event_kind":virgin,"last_event_at":NOW}
+    phase, reason = _cl(c, now=NOW)
+    assert phase=="unknown" and f"unknown(new-kind:{virgin})" in reason

@@ -11,6 +11,7 @@ from pathlib import Path
 # allow `python -m feedd` and direct execution
 try:
     from .schema import ensure as schema_ensure, get_epoch, bump_epoch
+    from . import classify as classify_mod
     from .classify import classify
     from .export import export_board, export_estate
     from .inotify import Inotify
@@ -27,7 +28,9 @@ except ImportError:
         spec.loader.exec_module(m)
         globals()[mod if mod!="boardcfg" else "boardcfg_mod"] = m
     from feedd.schema import ensure as schema_ensure, get_epoch, bump_epoch
-    from feedd.classify import classify
+    from feedd.classify import classify as _cls
+    import feedd.classify as classify_mod
+    classify = _cls  # type: ignore[no-redef]
     from feedd.export import export_board, export_estate
     from feedd.inotify import Inotify
     from feedd.rebuild import quick_check, board_fingerprint, disk_ok
@@ -106,11 +109,18 @@ def read_board_state(board_db: Path) -> list[dict]:
                 if er:
                     d["last_event_kind"] = er[0]["kind"]
                     d["last_event_at"] = er[0]["created_at"]
-                    # last_progress: newest non-heartbeat-without-note
+                    # last_progress: newest non-bookkeeping/non-heartbeat
                     for e in er:
-                        if e["kind"] != "heartbeat" or (e["payload"] and "note" in (e["payload"] or "")):
-                            d["last_progress_at"] = e["created_at"]
-                            break
+                        k = e["kind"] or ""
+                        payload = e["payload"] or ""
+                        is_bookkeeping = k in classify_mod.NON_PROGRESS_KINDS
+                        # heartbeat without note is liveness only; all bookkeeping is non-progress
+                        if is_bookkeeping:
+                            continue
+                        if k == "heartbeat" and "note" not in payload:
+                            continue
+                        d["last_progress_at"] = e["created_at"]
+                        break
                     # guard
                     for e in er:
                         if e["kind"] == "respawn_guarded":

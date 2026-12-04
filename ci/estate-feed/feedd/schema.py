@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS poison (
     PRIMARY KEY (board, event_id)
 );
 
+CREATE TABLE IF NOT EXISTS board_health (
+    board TEXT PRIMARY KEY,
+    schema_version INTEGER
+);
+
 -- Ensure monitor_health row exists
 INSERT OR IGNORE INTO monitor_health(id, feed_epoch, schema_version) VALUES (1, 1, 1);
 

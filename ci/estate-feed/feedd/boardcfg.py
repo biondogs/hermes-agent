@@ -120,27 +120,52 @@ def load(board_slug: str, board_home: Path | str, central_production: set[str] |
         clamped=clamped,
     )
 
+def _scalar(v: str):
+    if v in ("", "null", "~"):
+        return None
+    if v in ("true", "True"):
+        return True
+    if v in ("false", "False"):
+        return False
+    if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+        return v[1:-1]
+    try:
+        return int(v)
+    except ValueError:
+        pass
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    return v
+
+
 def _mini_yaml(text: str) -> dict:
+    # Vendored fallback for hosts without pyyaml (twin). Handles nested block
+    # mappings one level deep (thresholds:, escalate_after:). Raises on shapes
+    # it cannot represent — never a silent partial parse.
     out: dict = {}
-    has_nested = False
+    cur: dict | None = None
     for raw in text.splitlines():
         if not raw.strip() or raw.strip().startswith("#"):
             continue
-        # detect indented/nested mapping (thresholds: etc with indented children)
-        if raw.startswith(" ") or raw.startswith("\t"):
-            has_nested = True
-            continue
-        if ":" in raw:
-            k,v=raw.split(":",1)
-            k=k.strip(); v=v.strip().strip('"').strip("'")
-            if v in ("true","True"): v=True
-            elif v in ("false","False"): v=False
-            elif v.isdigit(): v=int(v)
-            elif v=="":
-                # key with nested children but we cannot parse it
-                has_nested = True
-                continue
-            out[k]=v
-    if has_nested and "thresholds" not in out:
-        raise ValueError("_mini_yaml cannot parse nested thresholds without PyYAML — install pyyaml")
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if ":" not in line:
+            raise ValueError(f"boardcfg mini-yaml: cannot parse {line!r}")
+        k, v = line.split(":", 1)
+        k, v = k.strip(), v.strip()
+        if indent == 0:
+            if v == "":
+                cur = {}
+                out[k] = cur
+            else:
+                out[k] = _scalar(v)
+                cur = None
+        else:
+            if cur is None:
+                raise ValueError(f"boardcfg mini-yaml: unexpected indent at {line!r}")
+            if v == "":
+                raise ValueError(f"boardcfg mini-yaml: nesting >1 level unsupported: {line!r}")
+            cur[k] = _scalar(v)
     return out

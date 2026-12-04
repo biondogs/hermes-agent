@@ -475,3 +475,83 @@ def test_f14_heartbeat_not_in_non_progress():
     """F2: heartbeat must not be classified as NON_PROGRESS_KINDS."""
     from classify import NON_PROGRESS_KINDS
     assert "heartbeat" not in NON_PROGRESS_KINDS
+
+# R2-B2/M3/M5 regression tests for r6
+def test_r2b2_nested_yaml_without_pyyaml_is_parsed():
+    """B2: nested thresholds must parse without PyYAML — no loud ValueError, clamping works."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        (td / "board-feed.yaml").write_text("version: 1\nthresholds:\n  READY_STALL: 100000\n")
+        cfg = load_boardcfg("software-co", td)
+        assert cfg.valid is True, f"nested thresholds should parse: {cfg.error}"
+        assert "READY_STALL" in cfg.clamped
+
+def test_r2b2_nested_yaml_tick_loud_on_invalid():
+    """B2: invalid nested thresholds file must surface errors_total+last_error in tick."""
+    import importlib.util as _ilu, pathlib as _pl
+    with tempfile.TemporaryDirectory() as td:
+        td = _pl.Path(td)
+        db = td / "board.db"
+        conn = sqlite3.connect(db)
+        conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT);")
+        conn.execute("INSERT INTO tasks(id,status) VALUES ('t1','todo')")
+        conn.commit(); conn.close()
+        # place invalid yaml at db's parent so load_boardcfg finds it (board_home = db.parent)
+        (td / "board-feed.yaml").write_text("version: 1\nthresholds:\n  BOGUS_KEY: 123\n")
+        feed_root = td / "feed"; feed_db = feed_root / "feed.db"
+        spec = _ilu.spec_from_file_location("feedd_r2b2", str(_pl.Path(__file__).parent.parent / "feedd.py"))
+        mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+        # tick with board whose yaml is invalid -> board_configs + errors_total
+        res = mod.tick_once(feed_db, feed_root, {"testboard": db})
+        # check board_configs exported in estate state
+        estate = json.loads((feed_root / "estate" / "state.json").read_text())
+        assert "board_configs" in estate or "health" in estate
+        # errors_total should be bumped for config invalid
+        conn2 = sqlite3.connect(feed_db)
+        row = conn2.execute("SELECT errors_total, last_error FROM monitor_health WHERE id=1").fetchone()
+        conn2.close()
+        assert row and row[0] is not None and row[0] >= 1, f"errors_total should be >=1 after invalid config: {row}"
+        assert row[1] is not None and "config" in row[1].lower(), f"last_error should mention config: {row}"
+
+def test_r2m3_thresholds_applied_to_classify():
+    """M3: classify must accept thresholds override (board-feed.yaml thresholds affect decisions)."""
+    from classify import classify as _cl, READY_STALL
+    # default READY_STALL=1800; card 1900s old -> stalled under defaults
+    c = {"status": "ready", "status_since": NOW - 1900}
+    assert _cl(c, now=NOW)[0] == "stalled"
+    # with overridden READY_STALL=3600, same card should be moving
+    assert _cl(c, now=NOW, thresholds={"READY_STALL": 3600})[0] == "moving"
+    # overridden LIVE_LOST affects liveness
+    c2 = {"status": "running", "last_event_at": NOW - 2000}
+    # default LIVE_LOST=1500 -> stalled
+    assert _cl(c2, now=NOW)[0] == "stalled"
+    assert _cl(c2, now=NOW, thresholds={"LIVE_LOST": 5000})[0] == "moving"
+
+def test_r2m5_schema_version_per_board():
+    """M5: schema_version must be per-board (board_health table), not global last-board-wins."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        def mk_board(path, extra_col=None):
+            conn = sqlite3.connect(path)
+            sql = "CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER, extra TEXT)" if extra_col else "CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT);"
+            conn.executescript(sql)
+            conn.commit(); conn.close()
+        import importlib.util as _ilu, pathlib as _pl
+        b1 = td / "b1.db"; b2 = td / "b2.db"
+        mk_board(b1); mk_board(b2)
+        feed_root = td / "feed"; feed_db = feed_root / "feed.db"
+        spec = _ilu.spec_from_file_location("feedd_m5", str(_pl.Path(__file__).parent.parent / "feedd.py"))
+        mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+        mod.tick_once(feed_db, feed_root, {"b1": b1, "b2": b2})
+        # board_health must have one row per board
+        conn = sqlite3.connect(feed_db)
+        rows = conn.execute("SELECT board, schema_version FROM board_health").fetchall()
+        conn.close()
+        boards_seen = {r[0] for r in rows}
+        assert boards_seen == {"b1", "b2"}, f"board_health rows: {rows}"
+        for _, ver in rows:
+            assert ver is not None and int(ver) > 0
+        # estate export must carry board_schema_versions
+        estate = json.loads((feed_root / "estate" / "state.json").read_text())
+        assert "board_schema_versions" in estate, f"estate keys: {estate.keys()}"
+        assert set(estate["board_schema_versions"].keys()) == {"b1", "b2"}

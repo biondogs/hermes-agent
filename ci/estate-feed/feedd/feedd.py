@@ -180,13 +180,19 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
     failed_boards: set[str] = set()
     board_configs: dict[str, str] = {}
     fingerprint_alarms: list[str] = []
-    # per-tick schema_version probe
+    # per-tick schema_version probe -> per-board storage (M5)
+    per_board_schema: dict[str, int | None] = {}
     for board, db_path in boards.items():
         try:
             bc = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
             ver = bc.execute("PRAGMA schema_version").fetchone()[0]
             bc.close()
-            conn.execute("UPDATE monitor_health SET schema_version=? WHERE id=1", (ver,))
+            per_board_schema[board] = int(ver)
+            try:
+                conn.execute("INSERT OR IGNORE INTO board_health(board, schema_version) VALUES (?, ?)", (board, ver))
+                conn.execute("UPDATE board_health SET schema_version=? WHERE board=?", (ver, board))
+            except Exception:
+                pass
         except Exception as e:
             per_board_cards[board] = [{"task_id": "_board_error", "board": board, "phase": "unknown", "reason": f"unknown(schema: {e})"}]
             try:
@@ -247,7 +253,7 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
         try:
             cfg = load_boardcfg(board, str(db_path.parent if hasattr(db_path, 'parent') else "."))
             if not cfg.valid:
-                conn.execute("UPDATE monitor_health SET last_error=? WHERE id=1", (f"config invalid {board}: {cfg.error}",))
+                conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"config invalid {board}: {cfg.error}",))
                 board_configs[board] = f"config: board-feed.yaml rejected ({cfg.error}) \u2192 defaults"
             else:
                 if cfg.error == "absent":
@@ -325,6 +331,8 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
     extras = {}
     if board_configs:
         extras["board_configs"] = board_configs
+    if per_board_schema:
+        extras["board_schema_versions"] = per_board_schema
     if fingerprint_alarms:
         extras["fingerprint_alarms"] = fingerprint_alarms
         health["fingerprint_mismatch"] = True

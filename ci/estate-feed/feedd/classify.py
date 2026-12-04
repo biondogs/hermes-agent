@@ -85,7 +85,12 @@ KNOWN_EVENT_KINDS = {
 }
 
 
-def classify(card: dict, now: float | None = None) -> tuple[str, str]:
+def _th(thresholds, key):
+    if thresholds and key in thresholds:
+        return float(thresholds[key])
+    return float(globals()[key])
+
+def classify(card: dict, now: float | None = None, thresholds=None) -> tuple[str, str]:
     if now is None:
         now = time.time()
     status = (card.get("status") or "").lower()
@@ -102,22 +107,22 @@ def classify(card: dict, now: float | None = None) -> tuple[str, str]:
         return "terminal", "terminal"
 
     if status == "running":
-        return _running(card, now)
+        return _running(card, now, thresholds)
     if status == "ready":
-        return _ready(card, now)
+        return _ready(card, now, thresholds)
     if status == "todo":
-        return _todo(card, now)
+        return _todo(card, now, thresholds)
     if status == "scheduled":
-        return _scheduled(card, now)
+        return _scheduled(card, now, thresholds)
     if status in ("blocked", "triage"):
-        return _blocked(card, now)
+        return _blocked(card, now, thresholds)
     if status == "review":
-        return _review(card, now)
+        return _review(card, now, thresholds)
     # fallback: unknown status value
     return "unknown", f"unknown(new-kind:status:{status or 'empty'})"
 
 
-def _running(card: dict, now: float) -> tuple[str, str]:
+def _running(card: dict, now: float, thresholds=None) -> tuple[str, str]:
     # R1 dead-claim
     if card.get("dead_claim"):
         # expected to be set by feedd after pid check for >= DEAD_GRACE
@@ -126,7 +131,7 @@ def _running(card: dict, now: float) -> tuple[str, str]:
     last_event_at = card.get("last_event_at")
     if last_event_at is not None:
         gap = now - int(last_event_at)
-        if gap >= LIVE_LOST:
+        if gap >= _th(thresholds, "LIVE_LOST"):
             return "stalled", f"stalled(liveness-lost {int(gap)}s)"
     # R3 silent
     # hjob active or recent api activity defers
@@ -140,12 +145,12 @@ def _running(card: dict, now: float) -> tuple[str, str]:
     ref = last_progress_at if last_progress_at is not None else last_event_at
     if ref is not None:
         gap = now - int(ref)
-        if gap >= PROGRESS_STALL:
+        if gap >= _th(thresholds, "PROGRESS_STALL"):
             return "stalled", f"stalled(silent {int(gap)}s)"
     return "moving", "moving"
 
 
-def _ready(card: dict, now: float) -> tuple[str, str]:
+def _ready(card: dict, now: float, thresholds=None) -> tuple[str, str]:
     # R5 guard
     if card.get("guard_reason"):
         guard_since = card.get("guard_since")
@@ -159,12 +164,12 @@ def _ready(card: dict, now: float) -> tuple[str, str]:
     ready_since = card.get("status_since") or card.get("created_at")
     if ready_since is not None:
         age = now - int(ready_since)
-        if age >= READY_STALL:
+        if age >= _th(thresholds, "READY_STALL"):
             return "stalled", f"stalled(unclaimed {int(age)}s)"
     return "moving", "moving(ready)"
 
 
-def _todo(card: dict, now: float) -> tuple[str, str]:
+def _todo(card: dict, now: float, thresholds=None) -> tuple[str, str]:
     parents_open = card.get("parents_open") or 0
     if parents_open > 0:
         if card.get("upstream_stalled"):
@@ -176,12 +181,12 @@ def _todo(card: dict, now: float) -> tuple[str, str]:
     since = card.get("status_since") or card.get("created_at")
     # also check last_parent_done_at
     ref = card.get("last_parent_done_at") or since
-    if ref is not None and (now - int(ref)) >= PROMOTE_STALL:
+    if ref is not None and (now - int(ref)) >= _th(thresholds, "PROMOTE_STALL"):
         return "stalled", f"stalled(unpromoted {int(now - int(ref))}s)"
     return "moving", "moving(todo)"
 
 
-def _scheduled(card: dict, now: float) -> tuple[str, str]:
+def _scheduled(card: dict, now: float, thresholds=None) -> tuple[str, str]:
     until = card.get("scheduled_until")
     if until is None:
         # try parse from block_reason
@@ -197,12 +202,12 @@ def _scheduled(card: dict, now: float) -> tuple[str, str]:
         return "unknown", "unknown(no-wake-time)"
     if until > now:
         return "waiting", f"waiting(scheduled:{int(until)})"
-    if (now - until) >= WAKE_LATE:
+    if (now - until) >= _th(thresholds, "WAKE_LATE"):
         return "stalled", f"stalled(missed-wake {int(now - until)}s late)"
     return "waiting", f"waiting(scheduled:{int(until)})"
 
 
-def _blocked(card: dict, now: float) -> tuple[str, str]:
+def _blocked(card: dict, now: float, thresholds=None) -> tuple[str, str]:
     block_kind = (card.get("block_kind") or "").lower()
     block_reason = card.get("block_reason") or ""
     # R13 hold marker
@@ -219,7 +224,7 @@ def _blocked(card: dict, now: float) -> tuple[str, str]:
     blocked_at = card.get("status_since") or card.get("last_event_at")
     if bca is not None:
         # need CLEAR_ACT to pass without unblock
-        if (now - bca) >= CLEAR_ACT:
+        if (now - bca) >= _th(thresholds, "CLEAR_ACT"):
             return "stalled", "stalled(blocker-cleared)"
         # still within grace: waiting on clearer? treat as waiting
     # also check recent clearing comment text directly (fixture helper)
@@ -227,13 +232,13 @@ def _blocked(card: dict, now: float) -> tuple[str, str]:
         # clearing text in block reason itself is not evidence of external clear
         pass
     if card.get("clearing_comment_at") is not None:
-        if (now - card["clearing_comment_at"]) >= CLEAR_ACT:
+        if (now - card["clearing_comment_at"]) >= _th(thresholds, "CLEAR_ACT"):
             return "stalled", "stalled(blocker-cleared)"
     # R16 orphaned-block for needs_input/capability
     if block_kind in ("needs_input", "capability"):
         if not card.get("decision_prompted"):
             blocked_age = (now - int(blocked_at)) if blocked_at else 0
-            if blocked_age >= ORPHAN_GRACE:
+            if blocked_age >= _th(thresholds, "ORPHAN_GRACE"):
                 return "stalled", "stalled(orphaned-block)"
             return "waiting", "waiting(operator-pending)"
         return "waiting", "waiting(operator)"
@@ -242,7 +247,7 @@ def _blocked(card: dict, now: float) -> tuple[str, str]:
         if card.get("review_claimed"):
             return "waiting", "waiting(review)"
         blocked_age = (now - int(blocked_at)) if blocked_at else 0
-        if blocked_age >= READY_STALL:
+        if blocked_age >= _th(thresholds, "READY_STALL"):
             return "stalled", "stalled(review-unclaimed)"
         return "waiting", "waiting(review)"
     # R18 engineering-block (untyped/transient/gave_up)
@@ -251,11 +256,11 @@ def _blocked(card: dict, now: float) -> tuple[str, str]:
         return "stalled", "stalled(engineering-block)"
     return "waiting", "waiting(blocked)"
 
-def _review(card: dict, now: float) -> tuple[str, str]:
+def _review(card: dict, now: float, thresholds=None) -> tuple[str, str]:
     if card.get("review_claimed"):
         return "waiting", "waiting(review)"
     since = card.get("status_since") or card.get("last_event_at")
-    if since and (now - int(since)) >= READY_STALL:
+    if since and (now - int(since)) >= _th(thresholds, "READY_STALL"):
         return "stalled", "stalled(review-unclaimed)"
     return "waiting", "waiting(review)"
 

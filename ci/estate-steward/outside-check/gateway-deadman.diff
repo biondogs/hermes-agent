@@ -1,6 +1,6 @@
 --- live: ~/.hermes/scripts/gateway-deadman.py sha256 2d6f917e94b58774f041a6d1c65027955e018c503946a25ca7cdbb448c14df32
 +++ delivered: ci/estate-steward/outside-check/gateway-deadman.py
-@@ -204,5 +204,528 @@
+@@ -204,5 +204,772 @@
      return 0
  
  
@@ -80,6 +80,8 @@
 +    "direct_cmd_timeout_s": 30,
 +    "direct_retry_s": 300,
 +    "events_tail_bytes": 1048576,
++    "journalctl_cmd": ["journalctl"],    # argv; tests and the twin point it at a stand-in
++    "systemctl_cmd": ["systemctl"],
 +}
 +# The most these settings may be: one invocation holds the crontab's flock for as
 +# long as it lives, and the gateway check runs only when a new one starts.
@@ -330,7 +332,8 @@
 +    Each part is judged on its own: a fault while one is judged is logged (once per
 +    invocation) and the other part is still judged in the same read."""
 +    parts, wakes = [], []
-+    for name, judge in (("collector", oc_collector), ("steward", oc_steward)):
++    for name, judge in (("collector", oc_collector), ("steward", oc_steward),
++                         ("health", oc_health)):
 +        try:
 +            text, wake = judge(now, cfg, st, home, act)
 +        except Exception as e:
@@ -403,6 +406,20 @@
 +                if not s_why else
 +                "heartbeat file %s, for %s" % (s_why, oc_span(now - s_last)))
 +    retry_due = now - float(s.get("direct_tried_at") or 0) >= float(cfg["direct_retry_s"])
++    def _launcher_last_ok():
++        try:
++            out = subprocess.run(list(cfg["journalctl_cmd"]) + ["-u", OC_UNIT % "launcher", "-o", "json", "-n", "20"], timeout=5, capture_output=True, text=True)
++            for line in reversed(out.stdout.splitlines()):
++                try:
++                    j = json.loads(line)
++                    msg = j.get("MESSAGE") or ""
++                    if "run finished:" in msg:
++                        return " ok" in msg
++                except Exception:
++                    continue
++        except Exception:
++            pass
++        return s_new
 +    if act and s_down and not s.get("down"):
 +        if s.get("direct_on"):
 +            done, err = True, ""              # still on from the incident before
@@ -430,7 +447,7 @@
 +        s["direct_tried_at"] = now
 +        s["direct_on"] = bool(done)
 +        log("outside-check: direct mode retry: %s" % ("on" if done else "failed (%s)" % err))
-+    elif act and not s_down and s.get("down") and s_new:
++    elif act and not s_down and s.get("down") and _launcher_last_ok():
 +        if s.get("direct_on"):
 +            done, err = oc_direct(cfg, "direct_off_cmd", "steward is running again", home)
 +            s["direct_tried_at"] = now
@@ -461,6 +478,233 @@
 +        "DOWN" if s_down or s.get("down") else "ok", s_detail,
 +        missed, "" if missed == 1 else "s",
 +        (" (%s)" % s_reason) if s_reason else ""), s_next)
++
++
++# -----------------------------------------------------------------------------
++# Self-health verdicts (ADR 0025 A3). The steward's own units and the launcher's
++# journal, read from outside it. One incident per (part, cause), kept in the state
++# file under "incidents". First alert at once; reminders at +2 h and then every 8 h,
++# at most 4 per UTC day, held in quiet hours; one "back to normal" line on recovery.
++# -----------------------------------------------------------------------------
++OC_UNIT = "estate-steward-%s.service"
++OC_UNIT_FAILS = {"launcher": 5, "collector": 5, "sender": 5, "shadow-feed": 5, "digest": 1}
++OC_LISTENER_S = 300          # listener not active this long fires
++OC_REFUSED_N = 5             # consecutive refused launcher ticks
++OC_NOTOK_N = 3               # consecutive launcher runs that end not ok
++OC_REMIND_FIRST_S = 2 * 3600
++OC_REMIND_EVERY_S = 8 * 3600
++OC_REMIND_PER_DAY = 4
++OC_QUIET = (23, 7)           # local hours, America/New_York: reminders only are held
++OC_REFUSALS = (              # (text inside the refusal, cause key, plain words)
++    ("cannot resolve the Hermes runtime:", "runtime",
++     "the steward can't find Hermes's Python (usually right after a Hermes update)"),
++    ("guard plugin does not load", "guard",
++     "the steward's safety plugin won't load, so it refuses to run"),
++    ("Hermes does not load the guard plugin", "guard",
++     "the steward's safety plugin won't load, so it refuses to run"),
++    ("control/mode.json unreadable", "mode-file",
++     "the steward can't read its on/off switch file"),
++)
++OC_HUNG = "the steward's runs keep hanging until the 15-minute stop"
++
++
++def oc_local(ts):
++    try:
++        from zoneinfo import ZoneInfo
++        return datetime.datetime.fromtimestamp(ts, ZoneInfo("America/New_York")), "ET"
++    except Exception:
++        return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc), "UTC"
++
++
++def oc_when(ts):
++    dt, zone = oc_local(ts)
++    return "%s %d %s %s" % (dt.strftime("%b"), dt.day, dt.strftime("%H:%M"), zone)
++
++
++def oc_quiet(now):
++    hour = oc_local(now)[0].hour
++    return hour >= OC_QUIET[0] or hour < OC_QUIET[1]
++
++
++def oc_refusal(reason):
++    """A launcher refusal reason -> (cause key, plain words). Unknown: the first 120 chars raw."""
++    for needle, key, words in OC_REFUSALS:
++        if needle in reason:
++            return key, words
++    return "other", reason.strip()[:120]
++
++
++def oc_journal(cfg, unit, cursor):
++    """-> (entries as (cursor, time, message), error text). Entries after ``cursor``."""
++    argv = list(cfg["journalctl_cmd"]) + ["-u", unit, "-o", "json", "--no-pager"]
++    argv += ["--after-cursor", cursor] if cursor else ["-n", "200"]
++    try:
++        p = subprocess.run(argv, timeout=20, capture_output=True, text=True,
++                           stdin=subprocess.DEVNULL)
++    except Exception as e:
++        return [], "%s: %s" % (type(e).__name__, e)
++    if p.returncode != 0:
++        return [], "journalctl exit %s" % p.returncode
++    out = []
++    for line in p.stdout.splitlines():
++        try:
++            j = json.loads(line)
++            msg = j.get("MESSAGE")
++            if isinstance(msg, str) and j.get("__CURSOR"):
++                out.append((j["__CURSOR"], int(j["__REALTIME_TIMESTAMP"]) / 1e6, msg))
++        except (ValueError, TypeError, AttributeError, KeyError):
++            continue
++    return out, ""
++
++
++def oc_apply(name, u, entries):
++    """Fold journal lines into one unit's running counts, in order."""
++    for cursor, ts, msg in entries:
++        u["cursor"] = cursor
++        if msg.startswith("Failed with result"):
++            u["fail"] = u.get("fail", 0) + 1
++            u.setdefault("fail_since", ts)
++        elif msg.startswith(("Finished ", "Deactivated successfully", "Succeeded")):
++            u["fail"] = 0
++            u.pop("fail_since", None)
++        if name != "launcher":
++            continue
++        if "refused to start a run:" in msg:
++            u["refused"] = u.get("refused", 0) + 1
++            u.setdefault("refused_since", ts)
++            u["refused_why"] = msg.split("refused to start a run:", 1)[1]
++        elif "run finished:" in msg:
++            for key in ("refused", "refused_since"):
++                u.pop(key, None)
++            if "run finished: ok" in msg:
++                u["notok"] = 0
++                u.pop("notok_since", None)
++            else:
++                u["notok"] = u.get("notok", 0) + 1
++                u.setdefault("notok_since", ts)
++
++
++def oc_listener(cfg, st, now, found, unknown):
++    """The listener is a service: not active for OC_LISTENER_S fires."""
++    u = st.setdefault("units", {}).setdefault("listener", {})
++    try:
++        p = subprocess.run(list(cfg["systemctl_cmd"]) + ["is-active", OC_UNIT % "listener"],
++                           timeout=10, capture_output=True, text=True, stdin=subprocess.DEVNULL)
++    except Exception:
++        unknown.add(("listener", "inactive"))
++        return
++    if p.stdout.strip() == "active":
++        u.pop("inactive_since", None)
++        return
++    since = u.setdefault("inactive_since", now)
++    if now - since >= OC_LISTENER_S:
++        found[("listener", "inactive")] = dict(
++            since=since, what="The steward listener is not running",
++            cause="the service has been stopped for %s" % oc_span(now - since),
++            step="ask default or sw-devops to check the steward listener")
++
++
++def oc_fallback(home, found, unknown):
++    """Direct mode on together with a direct_error: the fallback cannot send anything."""
++    path = os.path.join(home, "steward", "control", "collector-status.json")
++    try:
++        with open(path) as f:
++            status = json.load(f)
++        mode, err = status.get("direct_mode"), status.get("direct_error")
++    except FileNotFoundError:
++        return
++    except Exception:
++        unknown.add(("fallback", "dead"))
++        return
++    if mode is True and isinstance(err, str) and err.strip():
++        found[("fallback", "dead")] = dict(
++            since=None, what="The steward's backup alert path (direct mode) is on but cannot send",
++            cause=err.strip()[:120],
++            step="ask default or sw-devops to check the steward collector's sender setting")
++
++
++def oc_findings(now, cfg, st, home):
++    """-> ({(part, cause): details}, {(part, cause) that could not be judged}). Counts are
++    kept in the state file, so a journal that cannot be read changes nothing."""
++    found, unknown = {}, set()
++    units = st.setdefault("units", {})
++    for name, need in OC_UNIT_FAILS.items():
++        u = units.setdefault(name, {})
++        entries, err = oc_journal(cfg, OC_UNIT % name, u.get("cursor"))
++        if err and err not in OC_SAID:
++            OC_SAID.add(err)
++            log("outside-check: journal of %s unreadable (%s)" % (OC_UNIT % name, err))
++        oc_apply(name, u, entries)
++        step = "ask default or sw-devops to check the steward %s" % name
++        if name == "launcher":
++            if u.get("refused", 0) >= OC_REFUSED_N:
++                key, words = oc_refusal(u.get("refused_why", ""))
++                found[(name, "refused-" + key)] = dict(
++                    since=u["refused_since"], step=step, cause=words,
++                    what="The steward launcher has refused to start %d checks in a row" % u["refused"])
++            if u.get("notok", 0) >= OC_NOTOK_N:
++                found[(name, "not-ok-runs")] = dict(
++                    since=u["notok_since"], step=step, cause=OC_HUNG,
++                    what="The steward's last %d runs did not finish cleanly" % u["notok"])
++            if any(part == name for part, _ in found):
++                continue                      # the specific cause says it better
++        if u.get("fail", 0) >= need:
++            found[(name, "unit-failed")] = dict(
++                since=u["fail_since"], step=step,
++                cause="the %s program ends with an error each time it starts" % name,
++                what="The steward %s has failed %d time%s in a row" % (
++                    name, u["fail"], "" if u["fail"] == 1 else "s"))
++    oc_listener(cfg, st, now, found, unknown)
++    oc_fallback(home, found, unknown)
++    return found, unknown
++
++
++def oc_send(inc, key, reminder):
++    """One message through the sink on both channels, never the steward's sender."""
++    body = ("%s. Since %s. Cause: %s. Next: %s. I'll remind you every 8 h until it's fixed."
++            % (inc["what"], oc_when(inc["since"]), inc["cause"].rstrip("."), inc["step"]))
++    run_sink(["--tag", "steward-health-%s-%s" % key, "--channel", "both",
++              "--title", "STEWARD PROBLEM%s (outside check)" % (" - STILL OPEN" if reminder else ""),
++              "--body", body])
++
++
++def oc_remind_due(inc, now):
++    """Is a reminder due and allowed (not quiet hours, under the per-day cap)?"""
++    sent = inc.get("reminders") or []
++    due = (sent[-1] + OC_REMIND_EVERY_S) if sent else (inc["alerted_at"] + OC_REMIND_FIRST_S)
++    today = oc_iso(now)[:10]
++    return (now >= due and not oc_quiet(now)
++            and sum(1 for t in sent if oc_iso(t)[:10] == today) < OC_REMIND_PER_DAY)
++
++
++def oc_health(now, cfg, st, home, act):
++    """Self-health half of one read. Returns (summary, next wake time)."""
++    found, unknown = oc_findings(now, cfg, st, home)
++    book = st.setdefault("incidents", {})
++    for key, det in found.items():
++        name = "%s|%s" % key
++        inc = book.get(name)
++        if inc is None and act:
++            inc = book[name] = dict(det, since=det["since"] or now, alerted_at=now)
++            oc_send(inc, key, False)
++            log("outside-check ALERT sent: %s: %s" % (inc["what"], inc["cause"]))
++        elif inc is not None and act and oc_remind_due(inc, now):
++            oc_send(inc, key, True)
++            inc["reminders"] = (inc.get("reminders") or [])[-8:] + [now]
++            log("outside-check REMINDER sent: %s" % inc["what"])
++    for name in list(book):
++        key = tuple(name.split("|", 1))
++        if key in found or key in unknown or not act:
++            continue
++        inc = book.pop(name)
++        line = ("outside check: back to normal. %s (since %s) is no longer happening."
++                % (inc["what"], oc_when(inc["since"])))
++        run_sink(["--tag", "steward-health-%s-%s" % key, "--channel", "both",
++                  "--title", "STEWARD BACK TO NORMAL (outside check)", "--body", line,
++                  "--close", "--close-body", line])
++        log("outside-check CLEARED: %s" % inc["what"])
++    return ("health PROBLEM: " + "; ".join(sorted(d["what"] for d in found.values()))
++            if found else "health ok"), None
 +
 +
 +def outside_check(argv):

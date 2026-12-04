@@ -4,6 +4,7 @@
     digest.py daily [--now ISO] [--print] [--force]   build, file and queue today's digest
     digest.py text  [--now ISO]                        print what the digest would say
 
+The first line is always the steward health line (health.py, ADR 0025 A5).
 Order (design 3.5): 1 refused attempts and failed after-checks; 2 what was fixed, decided
 and ordered; 3 what is in the operator's queue; 4 the idle count; 5 the laptop.
 In shadow mode the digest says plainly that nothing was acted on and lists what would have
@@ -25,6 +26,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
+import health  # noqa: E402
 import records  # noqa: E402
 
 LAPTOP_LINE = ("Laptop: partly visible. Only what this machine already holds about it "
@@ -283,6 +285,7 @@ def gather(paths, now):
         "would": [_describe_shadow(r, paths) for _, r in records.would_have_done(paths, start, now + 1)],
         "queue": operator_queue(paths, events),
         "idle": idle, "idle_note": idle_note,
+        "health": health.health_line(paths, now, bool(mode.get("shadow"))),
     }
 
 
@@ -307,7 +310,7 @@ def render(d, now, per_list=ITEM_STEPS[0]):
     date = datetime.fromtimestamp(now, timezone.utc).strftime("%a %d %b %Y")
     shadow = d["shadow"]
     mode = d["mode"]
-    head = ["Steward daily digest, %s" % date]
+    head = [d["health"], "Steward daily digest, %s" % date]
     if shadow:
         head.append("SHADOW MODE: nothing was acted on. Everything below that says \"would\" "
                     "is what the steward would have done.")

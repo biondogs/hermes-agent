@@ -29,6 +29,9 @@ class Rig(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="digest-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # the health line reads the launcher journal: never the real one in a test
+        os.environ["STEWARD_JOURNALCTL"] = "/nonexistent/journalctl"
+        os.environ.pop("OUTSIDE_CHECK_STATE", None)
         self.home = os.path.join(self.tmp, "home")
         self.paths = common.Paths(root=os.path.join(self.home, "steward"), home=self.home)
         for d in (self.paths.control, self.paths.ledger, self.paths.out):

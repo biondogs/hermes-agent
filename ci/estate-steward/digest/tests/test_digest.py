@@ -97,8 +97,8 @@ class EmptyAndShadow(Rig):
         self.put_json(self.paths.scorecard, {"inputs": {"computed_at": ago(60), "idle": {"cards_idle_over_20m": 0}}})
         text = digest.fit(digest.gather(self.paths, NOW), NOW, "x.md")[0]
         self.assertIn("Nothing needed today", text)
-        self.assertLess(len(text.split("\n")), 6)
-        self.assertLess(len(text), 400)
+        self.assertLess(len(text.split("\n")), 7)       # health line + the short digest
+        self.assertLess(len(text), 560)
         self.assertNotIn("1. ", text)
 
     def test_empty_day_with_no_files_at_all(self):
@@ -204,3 +204,60 @@ class PlainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HealthLine(Rig):
+    """ADR 0025 A5: the first line of every digest."""
+
+    def fake_journal(self, lines):
+        path = os.path.join(self.tmp, "journalctl")
+        with open(path, "w") as f:
+            f.write("#!/usr/bin/env python3\nimport sys\n")
+            for msg, t in lines:
+                f.write("print(%r)\n" % json.dumps({"MESSAGE": msg, "__REALTIME_TIMESTAMP": str(int(t * 1e6))}))
+        os.chmod(path, 0o755)
+        os.environ["STEWARD_JOURNALCTL"] = path
+
+    def first(self, d=None):
+        return digest.fit(digest.gather(self.paths, NOW), NOW, "x.md")[0].split("\n")[0]
+
+    def test_ok_line_counts_runs_stalls_and_shadow(self):
+        self.mode(shadow=True)
+        self.fake_journal([("run finished: ok (exit 0)", NOW - 5 * H), ("run finished: ok (exit 0)", NOW - 2 * H),
+                           ("run finished: killed-at-limit (exit 1)", NOW - H),
+                           ("refused to start a run: x", NOW - 60)])
+        self.put(self.paths.events, [{"type": "card-stall", "board": "b", "card": "c%d" % i, "class": "x",
+                                      "at": ago(H)} for i in range(3)] +
+                 [{"type": "card-stall", "board": "b", "card": "c0", "class": "x", "at": ago(H // 2)}])
+        line = self.first()
+        self.assertRegex(line, r"^Steward health: OK - launcher last good run \d\d:\d\d, "
+                               r"runs since last digest 2 ok / 1 not ok, stalls found 3, fixed 0, "
+                               r"handed off 3 \(shadow: nothing acts\)\.$")
+
+    def test_fixed_counts_executed_receipts_only(self):
+        self.mode(shadow=False)
+        self.put(self.paths.events, [{"type": "card-stall", "board": "b", "card": "c", "class": "x", "at": ago(H)}])
+        self.put(self.paths.shadow, [{"at": ago(H), "action": "steward_card_unstick", "why": "stall", "would": ["x"]}])
+        self.assertIn("stalls found 1, fixed 0, handed off 1.", self.first())
+        self.put(self.paths.receipts, [{"what": "unblocked a card", "why": "STEWARD-STALL blocker-cleared: x",
+                                        "at": ago(H), "rung": 1}])
+        self.assertIn("stalls found 1, fixed 1, handed off 0.", self.first())
+
+    def test_down_line_from_open_incident(self):
+        state = os.path.join(self.home, "state", "outside-check-state.json")
+        since = common.parse_time("2026-11-27T19:22:00Z")        # 14:22 ET
+        self.put_json(state, {"incidents": {"launcher|runtime": {
+            "since": since, "cause": "it refuses to start: can't find Hermes's Python after an update",
+            "step": "ask default or sw-devops to check the steward launcher"}}})
+        self.assertEqual(self.first(), "Steward health: DOWN since Nov 27 14:22 ET - it refuses to start: "
+                         "can't find Hermes's Python after an update. Next: ask default or sw-devops "
+                         "to check the steward launcher.")
+
+    def test_present_on_a_full_digest_and_in_overflow(self):
+        self.mode()
+        self.put(self.paths.receipts, [{"what": "Retried job %d %s" % (i, "x" * 60), "why": "w", "at": ago(H),
+                                        "rung": 1} for i in range(200)])
+        text, full, overflow = digest.fit(digest.gather(self.paths, NOW), NOW, "x.md")
+        self.assertTrue(overflow)
+        self.assertTrue(text.startswith("Steward health: "))
+        self.assertTrue(full.startswith("Steward health: "))

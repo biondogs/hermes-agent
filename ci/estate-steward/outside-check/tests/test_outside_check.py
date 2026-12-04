@@ -413,10 +413,13 @@ class AlertOnly(unittest.TestCase):
     def test_only_the_sink_and_the_configured_command_are_started(self):
         starts = re.findall(r"subprocess\.\w+\(|os\.(?:system|popen|exec\w*|spawn\w*|fork|kill)\(",
                             self.added)
-        self.assertEqual(starts, ["subprocess.run("])         # inside oc_direct
+        # oc_direct, the launcher's last run, the journal reader, the listener's is-active
+        self.assertEqual(starts, ["subprocess.run("] * 4)
         self.assertEqual(len(re.findall(r"\boc_direct\(cfg, \"direct_(?:on|off)_cmd\"", self.added)), 4)
         code = "\n".join(l for l in self.added.splitlines() if not l.lstrip().startswith("#"))
-        for word in ("systemctl", "docker", "claude", "hermes gateway", "restart-gateway",
+        self.assertEqual(re.findall(r"\"(?:is-active|start|stop|restart|reload|kill)\"", code),
+                         ['"is-active"'])                     # systemctl is only ever asked, never told
+        for word in ("docker", "claude", "hermes gateway", "restart-gateway",
                      "gateway-graceful-bounce", "node-gateway-restart"):
             self.assertNotIn(word, code)
 
@@ -426,7 +429,8 @@ class AlertOnly(unittest.TestCase):
             self.assertNotIn(word, self.added)
 
     def test_no_import_beyond_the_live_files(self):
-        self.assertEqual(re.findall(r"^\s*(?:import|from)\s+\S+", self.added, re.M), [])
+        self.assertEqual(re.findall(r"^\s*(?:import|from)\s+\S+", self.added, re.M),
+                         ["        from zoneinfo"])            # stdlib, for America/New_York
 
 
 if __name__ == "__main__":

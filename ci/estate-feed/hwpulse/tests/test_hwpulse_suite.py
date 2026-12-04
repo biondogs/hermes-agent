@@ -527,35 +527,43 @@ def test_f4_ssh_uses_address():
         assert "skipjack" not in seen_addrs, "ssh must NOT use id as address"
 
 
-# ---- F5: missing pyyaml must raise, not silently return empty ----
-def test_f5_missing_pyyaml_raises():
-    """F5: load_inventory must raise RuntimeError when hardware.yaml exists but pyyaml is missing."""
+# ---- F5: missing pyyaml must parse via vendored loader, never silently empty ----
+def test_f5_missing_pyyaml_uses_vendored_loader():
+    """F5: load_inventory with pyyaml blocked must parse via the vendored loader —
+    real data back, never an empty fallback."""
     import subprocess
-    # Simulate ImportError by patching sys.modules before import
     code = """
 import sys
 from pathlib import Path
-# Block yaml
+# Block pyyaml so the import inside load_inventory raises ImportError
 sys.modules['yaml'] = None
 sys.path.insert(0, FEED_ROOT_PLACEHOLDER)
-from hw.inventory import load_inventory
+from hw.inventory import load_inventory, save_inventory, watched_targets
 import tempfile
+machines = [{
+    "id": "e01", "kind": "server", "environment": "core", "address": "e01",
+    "access": "ssh", "lock": "none", "credential": None, "note": "test",
+    "status": "active", "watched": True,
+    "election": {"choice": "watch", "by": "operator", "at": "2026-12-04T00:00:00+00:00",
+                 "words": "watch e01", "where": "c:1"},
+    "observed": {},
+}]
 with tempfile.TemporaryDirectory() as td:
-    p = Path(td) / 'hardware.yaml'
-    p.write_text('schema: inv-v0\\nmachines: []\\n')
-    try:
-        load_inventory(Path(td))
-        print('NO_ERROR')
-    except RuntimeError as e:
-        print('RUNTIME_ERROR: ' + str(e))
-    except Exception as e:
-        print('OTHER_ERROR: ' + type(e).__name__ + ': ' + str(e))
+    save_inventory({"schema": "inv-v0", "machines": machines}, Path(td))
+    data = load_inventory(Path(td))
+    got = data.get("machines", [])
+    if len(got) == 1 and got[0]["id"] == "e01" and got[0]["watched"] is True:
+        print("PARSED_OK")
+    elif len(got) == 0:
+        print("EMPTY_FALLBACK")
+    else:
+        print("WRONG: " + repr(got))
 """.replace("FEED_ROOT_PLACEHOLDER", repr(str(FEED_ROOT)))
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
         f.write(code)
         fname = f.name
     try:
         r = subprocess.run([sys.executable, fname], capture_output=True, text=True)
-        assert "RUNTIME_ERROR" in r.stdout, f"expected RuntimeError, got: {r.stdout} {r.stderr}"
+        assert "PARSED_OK" in r.stdout, f"vendored loader must return real data, got: {r.stdout} {r.stderr}"
     finally:
         os.unlink(fname)

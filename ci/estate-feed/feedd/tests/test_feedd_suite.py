@@ -167,6 +167,7 @@ def test_no_offhost_in_boardcfg():
 
 def test_zero_model_calls():
     # feedd has no socket imports
-    import ast, pathlib
-    src = pathlib.Path("/local/projects/software-co/ci/estate-feed/feedd/classify.py").read_text()
+    import ast, pathlib, sys
+    here = pathlib.Path(__file__).resolve().parent
+    src = (here.parent / "classify.py").read_text()
     assert "socket" not in src and "openai" not in src.lower()

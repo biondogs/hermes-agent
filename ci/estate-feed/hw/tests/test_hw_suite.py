@@ -45,8 +45,10 @@ def test_hw_watch_retired_refused():
         assert "retired" in (r.stderr + r.stdout).lower()
 
 def test_hw_template_all_false():
-    import yaml
-    data = yaml.safe_load(TEMPLATE.read_text())
+    sys.path.insert(0, str(FEED_ROOT))
+    from hw import miniyaml
+    data = miniyaml.loads(TEMPLATE.read_text())
+    assert data.get("machines"), "template must define machines"
     assert all(not m.get("watched") for m in data["machines"]), "template must be all watched:false"
     ids = {m["id"] for m in data["machines"]}
     assert "gpu413" not in ids and "gpu414" not in ids and "gpu415" not in ids

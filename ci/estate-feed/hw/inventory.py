@@ -70,16 +70,16 @@ def load_inventory(root: Path | None = None) -> dict:
     hw_path, _ = inventory_paths(root)
     if not hw_path.exists():
         return {"schema": "inv-v0", "machines": []}
-    # Try pyyaml first
     try:
         import yaml  # type: ignore
+        data = yaml.safe_load(hw_path.read_text()) or {}
     except ImportError:
-        raise RuntimeError(
-            f"pyyaml required to read {hw_path} — install pyyaml or set inventory via hw CLI"
-        )
-    data = yaml.safe_load(hw_path.read_text()) or {}
+        # Vendored parser for the inv-v0 subset — raises ValueError on anything
+        # outside the subset. NEVER an empty fallback (F5).
+        from hw import miniyaml
+        data = miniyaml.loads(hw_path.read_text())
     if not isinstance(data, dict):
-        return {"schema": "inv-v0", "machines": []}
+        raise ValueError(f"{hw_path}: expected a mapping at top level, got {type(data).__name__}")
     return data
 
 def save_inventory(data: dict, root: Path | None = None) -> Path:

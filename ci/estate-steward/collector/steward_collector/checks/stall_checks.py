@@ -266,6 +266,8 @@ def _classify(con, card, board, now, th, cfg):
                 if ev:
                     since = min(common.parse_time(e["at"]) or now for e in ev)
                     out.append(("blocker-cleared", since, ev))
+                    # carry block_kind through for would-do rendering (report-only)
+                    card["_stall_block_kind"] = card.get("block_kind")
     return out
 
 
@@ -325,9 +327,12 @@ def card_stall(ctx):
                 if event["id"] in seen:
                     continue
                 seen.add(event["id"])
-                event.update(since=common.iso(since), threshold_s=th[cls], stage=stage,
+                evt_extra = dict(since=common.iso(since), threshold_s=th[cls], stage=stage,
                              label_why=why, evidence=ev,
                              title=(card.get("title") or "")[:80])
+                if cls == "blocker-cleared" and card.get("_stall_block_kind"):
+                    evt_extra["block_kind"] = card["_stall_block_kind"]
+                event.update(evt_extra)
                 events.append(event)
                 emitted[key] = stage
     ctx.state["_seen"] = sorted(seen)[-4000:]
@@ -388,9 +393,47 @@ def _clear_phrase(evidence, now):
     return "a comment at %s" % _hm_et(ts), ts
 
 
+def would_do_line(ev, blocked_reason=None):
+    """Plain-language proposal for what the steward would do for this stall class.
+
+    Report-only: no action is taken, this is for operator review. One line,
+    always starting with ``I would:``. When *blocked_reason* is set (e.g. the
+    intervention cap is already hit) the limit is echoed in the same line.
+    """
+    board = ev.get("board") or "a board"
+    cls = ev.get("class")
+    butler = BUTLERS.get(board, "the board's butler")
+    title = (ev.get("title") or "a card")[:40]
+    # Main board is always report-only (operator decision).
+    if board == "default":
+        line = "I would: nothing — report-only on the main board (no action on default)"
+    elif cls == "dead-claim":
+        line = "I would: reclaim the dead-claim run on '%s' so it can be retried" % title
+    elif cls == "running-no-heartbeat":
+        line = "I would: reclaim the run on '%s' that lost its heartbeat so it can be retried" % title
+    elif cls == "blocker-cleared":
+        # transient blocks would be released; anything else needs a handoff
+        if (ev.get("block_kind") or "") == "transient":
+            line = "I would: release this card (its block was transient and the blocker cleared)"
+        else:
+            line = "I would: file one handoff card to %s with this evidence" % butler
+    elif cls == "promotable-todo":
+        line = "I would: file one handoff card to %s — all its parents are done but it was never promoted" % butler
+    elif cls == "ready-unclaimed":
+        line = "I would: nothing — report-only for this class (dispatcher should pick it up)"
+    elif cls == "running-no-note":
+        line = "I would: nothing — report-only for this class (running but quiet; needs a human to ask for a status)"
+    else:
+        line = "I would: nothing — report-only for this class"
+    if blocked_reason:
+        line += " — but would be blocked by %s" % blocked_reason
+    return line
+
+
 def stall_sentence(ev):
     """One plain sentence per stall event: board, short title, how long, the
-    evidence in words, and who should act. No card ids, no rule numbers."""
+    evidence in words, and who should act. No card ids, no rule numbers.
+    Appends the report-only ``I would:`` proposal line."""
     board = ev.get("board") or "a board"
     title = (ev.get("title") or "a card")[:60]
     butler = BUTLERS.get(board, "the board's butler")
@@ -400,27 +443,30 @@ def stall_sentence(ev):
     dur = _how_long(max(0.0, now - since))
     if cls == "blocker-cleared":
         phrase, _ = _clear_phrase(ev.get("evidence"), now)
-        return ("%s: '%s' has been stuck %s after its blocker cleared (%s). "
+        base = ("%s: '%s' has been stuck %s after its blocker cleared (%s). "
                 "I can't unblock this kind of stop; %s should unblock it."
                 % (board, title, dur, phrase, butler))
-    if cls == "ready-unclaimed":
-        return ("%s: '%s' has sat ready and unclaimed for %s. "
+    elif cls == "ready-unclaimed":
+        base = ("%s: '%s' has sat ready and unclaimed for %s. "
                 "The dispatcher or that worker profile needs a look; %s should chase it."
                 % (board, title, dur, butler))
-    if cls == "running-no-heartbeat":
-        return ("%s: '%s' has been running with no heartbeat for %s. "
+    elif cls == "running-no-heartbeat":
+        base = ("%s: '%s' has been running with no heartbeat for %s. "
                 "%s should reclaim or restart it." % (board, title, dur, butler))
-    if cls == "running-no-note":
-        return ("%s: '%s' is running with heartbeats but no progress note for %s. "
+    elif cls == "running-no-note":
+        base = ("%s: '%s' is running with heartbeats but no progress note for %s. "
                 "%s should ask it for a status." % (board, title, dur, butler))
-    if cls == "dead-claim":
-        return ("%s: '%s' still holds a claim whose worker process is gone (quiet %s). "
+    elif cls == "dead-claim":
+        base = ("%s: '%s' still holds a claim whose worker process is gone (quiet %s). "
                 "%s should reclaim it." % (board, title, dur, butler))
-    if cls == "promotable-todo":
-        return ("%s: '%s' is todo with all its parents done but was never promoted (%s). "
+    elif cls == "promotable-todo":
+        base = ("%s: '%s' is todo with all its parents done but was never promoted (%s). "
                 "The dispatcher needs a look; %s should chase it."
                 % (board, title, dur, butler))
-    return "%s: '%s' looks stuck (%s)." % (board, title, dur)
+    else:
+        base = "%s: '%s' looks stuck (%s)." % (board, title, dur)
+    would = ev.get("would_do") or would_do_line(ev, blocked_reason=ev.get("would_blocked"))
+    return base + "\n" + would
 
 
 def queue_stall_notices(paths, events, now):

@@ -340,10 +340,82 @@ class NoticeTest(unittest.TestCase):
         self.assertEqual(len(written), 1)
         item = c.read_json(os.path.join(paths.out, "notify", files[0]))
         self.assertIn("7 cards look stuck", item["text"])
-        self.assertEqual(item["text"].count("gaudi-butler"), 7)
+        # each stall now carries an "I would:" line that may also name the butler
+        self.assertGreaterEqual(item["text"].count("gaudi-butler"), 7)
         # a second tick with the same events writes nothing new
         self.assertEqual(sc.queue_stall_notices(paths, events, 1796185470), written)
         self.assertEqual(len(os.listdir(os.path.join(paths.out, "notify"))), 1)
+
+
+class WouldDoTest(unittest.TestCase):
+    """Every card-stall notice carries exactly one 'I would:' line (report-only)."""
+
+    def base(self, **kw):
+        ev = {"id": "ev-abc123def456", "type": "card-stall", "board": "gargantua02",
+              "card": "t_2d3eecf1", "label": "normal",
+              "at": "2026-12-02T04:23:30Z", "class": "blocker-cleared",
+              "since": "2026-12-02T03:23:03Z", "threshold_s": 3600,
+              "stage": 1, "title": "G02-AIRGAP-PACKAGE-BUILD: refresh the air-gap package",
+              "evidence": [{"comment_id": 1, "at": "2026-12-02T03:23:03Z", "text": "ROUTE READY"}]}
+        ev.update(kw)
+        return ev
+
+    def test_each_class_carries_one_would_line(self):
+        for cls, needle in (
+            ("dead-claim", "I would: reclaim"),
+            ("running-no-heartbeat", "I would: reclaim"),
+            ("blocker-cleared", "I would: file one handoff card to"),
+            ("promotable-todo", "I would: file one handoff card to"),
+            ("ready-unclaimed", "I would: nothing"),
+            ("running-no-note", "I would: nothing"),
+        ):
+            ev = self.base(board="gargantua02", **{"class": cls})
+            text = sc.stall_sentence(ev)
+            self.assertEqual(text.count("I would:"), 1, f"{cls} missing I would: line: {text}")
+            self.assertIn(needle, text, f"{cls}: {text}")
+            self.assertNotIn("t_2d3eecf1", text)
+
+    def test_transient_blocker_cleared_says_release(self):
+        ev = self.base(board="software-co", **{"class": "blocker-cleared", "block_kind": "transient"})
+        text = sc.stall_sentence(ev)
+        self.assertIn("I would: release", text)
+
+    def test_handoff_class_names_the_butler(self):
+        for board, butler in (("gargantua02", "g02-butler"), ("gaudi", "gaudi-butler"),
+                              ("software-co", "swco-butler")):
+            ev = self.base(board=board, **{"class": "blocker-cleared"})
+            self.assertIn(butler, sc.stall_sentence(ev), board)
+            ev2 = self.base(board=board, **{"class": "promotable-todo"})
+            self.assertIn(butler, sc.stall_sentence(ev2), board)
+
+    def test_main_board_is_report_only(self):
+        for cls in sc.CLASSES:
+            ev = self.base(board="default", **{"class": cls})
+            text = sc.stall_sentence(ev)
+            self.assertIn("I would: nothing", text, cls)
+            self.assertIn("main board", text.lower(), cls)
+
+    def test_limits_echo_when_capped(self):
+        ev = self.base(board="software-co", **{"class": "dead-claim"})
+        line = sc.would_do_line(ev, blocked_reason="the 2/card/day cap (already 2 interventions today)")
+        self.assertIn("I would: reclaim", line)
+        self.assertIn("would be blocked by the 2/card/day cap", line)
+
+    def test_limits_echo_in_sentence(self):
+        ev = self.base(board="software-co", **{"class": "dead-claim",
+                         "would_blocked": "the 2/card/day cap"})
+        text = sc.stall_sentence(ev)
+        self.assertIn("would be blocked by the 2/card/day cap", text)
+        self.assertEqual(text.count("I would:"), 1)
+
+    def test_notices_stay_plain_english(self):
+        for cls in sc.CLASSES:
+            ev = self.base(**{"class": cls})
+            text = sc.stall_sentence(ev)
+            # no card ids in the visible text
+            self.assertNotIn("t_2d3eecf1", text)
+            # no raw rule numbers like G-06
+            self.assertNotIn("G-", text)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+version: 1
+seat: swco-butler
+production: false
+thresholds:
+  PROGRESS_STALL: 5400
+escalate_after:
+  P1: 2h
+  P2: 8h
+packet_first: false

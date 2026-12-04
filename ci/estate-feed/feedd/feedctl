@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""feedctl — read-only CLI with sub-command registry. Stdlib only."""
+from __future__ import annotations
+import argparse, json, sys, time
+from pathlib import Path
+
+FEED_ROOT_DEFAULT = Path.home() / ".hermes" / "steward" / "feed"
+
+# Registry for P1c-a to extend
+COMMANDS: dict[str, object] = {}
+
+def register(name: str, fn):
+    COMMANDS[name] = fn
+    return fn
+
+def _load_state(feed_root: Path, board: str | None = None):
+    if board:
+        p = feed_root / "boards" / board / "state.json"
+    else:
+        p = feed_root / "estate" / "state.json"
+    if not p.exists():
+        return None
+    return json.loads(p.read_text())
+
+def cmd_summary(args):
+    st = _load_state(Path(args.feed_root), board=args.board)
+    if not st:
+        print("no feed data (run feedd --once first)")
+        return 1
+    # stale check 180s
+    gen = st.get("generated_at")
+    stale = ""
+    if gen:
+        try:
+            from datetime import datetime
+            dt = datetime.fromisoformat(gen.replace("Z","+00:00"))
+            age = time.time() - dt.timestamp()
+            if age > 180:
+                stale = f" STALE {int(age)}s"
+        except Exception:
+            pass
+    epoch = st.get("feed_epoch", "?")
+    if args.board:
+        counts = st.get("counts", {})
+        print(f"board {args.board} · epoch {epoch}{stale} · {gen}")
+        print(f"  moving={counts.get('moving',0)} waiting={counts.get('waiting',0)} stalled={counts.get('stalled',0)} total={counts.get('total',0)}")
+    else:
+        print(f"feed healthy · epoch {epoch}{stale} · {gen}")
+        for b, c in (st.get("boards") or {}).items():
+            print(f"  {b:20s} moving={c.get('moving',0)} waiting={c.get('waiting',0)} stalled={c.get('stalled',0)}")
+        if st.get("boards") is None:
+            # per-board file shape
+            counts = st.get("counts", {})
+            print(f"  counts moving={counts.get('moving',0)} waiting={counts.get('waiting',0)} stalled={counts.get('stalled',0)}")
+    return 0
+
+def cmd_stalled(args):
+    st = _load_state(Path(args.feed_root), board=args.board)
+    if not st:
+        print("no feed data")
+        return 1
+    src = st.get("cards") if args.board else st.get("stalled")
+    if src is None:
+        src = []
+    stalled = [c for c in (src or []) if c.get("phase") == "stalled"]
+    if not stalled:
+        print("no stalled cards")
+        return 0
+    for c in stalled:
+        print(f"{c.get('board','?')}/{c.get('task_id')} {c.get('reason')} — {c.get('title','')}")
+    return 0
+
+def cmd_card(args):
+    board = args.board
+    # search all boards if no board filter
+    root = Path(args.feed_root)
+    found = None
+    search_boards = [board] if board else [p.name for p in (root / "boards").glob("*") if p.is_dir()]
+    for b in search_boards:
+        p = root / "boards" / b / "state.json"
+        if not p.exists():
+            continue
+        st = json.loads(p.read_text())
+        for c in st.get("cards", []):
+            if c.get("task_id") == args.card_id:
+                found = c
+                break
+        if found:
+            break
+    if not found:
+        print(f"card {args.card_id} not found")
+        return 1
+    print(json.dumps(found, indent=2))
+    return 0
+
+def cmd_health(args):
+    root = Path(args.feed_root)
+    # try feed.db health
+    import sqlite3
+    db = root / "feed.db"
+    if db.exists():
+        try:
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            row = conn.execute("SELECT feed_epoch, last_tick_at, boards, events_total, errors_total, last_error, schema_version FROM monitor_health WHERE id=1").fetchone()
+            conn.close()
+            if row:
+                print(f"epoch={row[0]} last_tick={row[1]} boards={row[2]} events={row[3]} errors={row[4]} last_error={row[5]} schema_version={row[6]}")
+                return 0
+        except Exception as e:
+            print(f"health read error: {e}")
+    # fallback to file
+    st = _load_state(root)
+    if st:
+        print(f"generated_at={st.get('generated_at')} epoch={st.get('feed_epoch')}")
+        return 0
+    print("no health data")
+    return 1
+
+def main():
+    ap = argparse.ArgumentParser(prog="feedctl")
+    ap.add_argument("--feed-root", default=str(FEED_ROOT_DEFAULT))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, fn in [("summary", cmd_summary), ("stalled", cmd_stalled), ("card", cmd_card), ("health", cmd_health)]:
+        COMMANDS[name] = fn
+    # also allow externally registered commands (P1c-a adds hardware)
+    # register builtins if not already
+    p = sub.add_parser("summary")
+    p.add_argument("--board", default=None)
+    p = sub.add_parser("stalled")
+    p.add_argument("--board", default=None)
+    p = sub.add_parser("card")
+    p.add_argument("card_id")
+    p.add_argument("--board", default=None)
+    p = sub.add_parser("health")
+    p.add_argument("--board", default=None)
+    # extension point: if P1c-a registered 'hardware', add its parser
+    if "hardware" in COMMANDS and "hardware" not in [a.choices for a in sub._choices_actions if hasattr(a,'choices')][0] if sub._choices_actions else []:
+        pass
+
+    args = ap.parse_args()
+    fn = COMMANDS.get(args.cmd)
+    if not fn:
+        ap.print_help()
+        return 2
+    return fn(args)
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

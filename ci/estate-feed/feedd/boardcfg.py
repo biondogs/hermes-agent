@@ -12,14 +12,20 @@ KNOWN_KEYS = {"version", "seat", "production", "thresholds", "escalate_after", "
 KNOWN_THRESHOLD_KEYS = {
     "LIVE_SUSPECT", "LIVE_LOST", "PROGRESS_SUSPECT", "PROGRESS_STALL",
     "READY_SUSPECT", "READY_STALL", "PROMOTE_STALL", "WAKE_LATE", "CLEAR_ACT",
-    "ORPHAN_GRACE", "GUARD_STALL", "PROGRESS_STALL",
+    "ORPHAN_GRACE", "GUARD_STALL",
 }
 # Production boards central list (cannot be downgraded)
 PRODUCTION_BOARDS = {"skipjack"}
 
 DEFAULTS = {
-    "READY_STALL": 1800,
+    "LIVE_SUSPECT": 2700,
+    "LIVE_LOST": 1500,
+    "PROGRESS_SUSPECT": 2700,
     "PROGRESS_STALL": 5400,
+    "READY_SUSPECT": 600,
+    "READY_STALL": 1800,
+    "PROMOTE_STALL": 600,
+    "WAKE_LATE": 600,
     "ORPHAN_GRACE": 1200,
     "GUARD_STALL": 1800,
 }
@@ -115,17 +121,26 @@ def load(board_slug: str, board_home: Path | str, central_production: set[str] |
     )
 
 def _mini_yaml(text: str) -> dict:
-    # minimal for tests: only top-level scalar keys
     out: dict = {}
-    for line in text.splitlines():
-        line=line.strip()
-        if not line or line.startswith("#"):
+    has_nested = False
+    for raw in text.splitlines():
+        if not raw.strip() or raw.strip().startswith("#"):
             continue
-        if ":" in line:
-            k,v=line.split(":",1)
+        # detect indented/nested mapping (thresholds: etc with indented children)
+        if raw.startswith(" ") or raw.startswith("\t"):
+            has_nested = True
+            continue
+        if ":" in raw:
+            k,v=raw.split(":",1)
             k=k.strip(); v=v.strip().strip('"').strip("'")
             if v in ("true","True"): v=True
             elif v in ("false","False"): v=False
             elif v.isdigit(): v=int(v)
+            elif v=="":
+                # key with nested children but we cannot parse it
+                has_nested = True
+                continue
             out[k]=v
+    if has_nested and "thresholds" not in out:
+        raise ValueError("_mini_yaml cannot parse nested thresholds without PyYAML — install pyyaml")
     return out

@@ -29,7 +29,7 @@ def export_board(feed_root: Path, board: str, cards: list[dict], feed_epoch: int
     tmp.rename(p)
     return p
 
-def export_estate(feed_root: Path, per_board: dict[str, list[dict]], feed_epoch: int, extras: dict | None = None) -> Path:
+def export_estate(feed_root: Path, per_board: dict[str, list[dict]], feed_epoch: int, extras: dict | None = None, health: dict | None = None) -> Path:
     d = Path(feed_root) / "estate"
     d.mkdir(parents=True, exist_ok=True)
     boards = {}
@@ -43,6 +43,8 @@ def export_estate(feed_root: Path, per_board: dict[str, list[dict]], feed_epoch:
         }
         all_stalled.extend([c for c in cards if c.get("phase") == "stalled"])
         all_waiting.extend([c for c in cards if c.get("phase") == "waiting"])
+    if health is not None:
+        extras = {**(extras or {}), "health": health}
     payload = {
         "generated_at": _now_iso(),
         "feed_epoch": feed_epoch,

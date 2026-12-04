@@ -58,7 +58,7 @@ def test_unknown_status():
 def test_t11_isolation():
     with tempfile.TemporaryDirectory() as td:
         td=Path(td)
-        from feedd.feedd import tick_once
+        import importlib.util as _ilu; _spec=_ilu.spec_from_file_location('feedd_mod', str(Path(__file__).parent.parent / 'feedd.py')); _mod=_ilu.module_from_spec(_spec); _spec.loader.exec_module(_mod); tick_once=_mod.tick_once
         # create two fake board DBs
         def mk_board(path, task_id="t1", status="todo"):
             conn=sqlite3.connect(path)
@@ -168,5 +168,23 @@ def test_no_offhost_in_boardcfg():
 def test_zero_model_calls():
     # feedd has no socket imports
     import ast, pathlib
-    src = pathlib.Path("/local/projects/software-co/ci/estate-feed/feedd/classify.py").read_text()
+    src = (pathlib.Path(__file__).parent.parent / "classify.py").read_text()
     assert "socket" not in src and "openai" not in src.lower()
+
+def test_real_schema_select():
+    """F1 regression: read_board_state SELECT must not reference status_since."""
+    import pathlib as _pl
+    src = (_pl.Path(__file__).parent.parent / "feedd.py").read_text()
+    import re as _re2
+    for _m in _re2.finditer(r"SELECT\s+.*?FROM\s+tasks", src, _re2.IGNORECASE | _re2.DOTALL):
+        assert "status_since" not in _m.group(0).lower(), f"SELECT still references status_since: {_m.group(0)[:200]}"
+    import tempfile, sqlite3, importlib.util as _ilu2
+    with tempfile.TemporaryDirectory() as td:
+        td=_pl.Path(td)
+        conn=sqlite3.connect(td/"real.db")
+        conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, body TEXT, assignee TEXT, status TEXT, priority INTEGER, created_by TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, workspace_kind TEXT, workspace_path TEXT, branch_name TEXT, project_id TEXT, claim_lock TEXT, claim_expires INTEGER, tenant TEXT, result TEXT, idempotency_key TEXT, consecutive_failures INTEGER, worker_pid INTEGER, last_failure_error TEXT, max_runtime_seconds INTEGER, last_heartbeat_at INTEGER, current_run_id INTEGER, workflow_template_id TEXT, current_step_key TEXT, skills TEXT, model_override TEXT, max_retries INTEGER, goal_mode INTEGER, goal_max_turns INTEGER, session_id TEXT, block_kind TEXT, block_recurrences INTEGER, provider_override TEXT, reasoning_effort TEXT, completion_contract TEXT, worker_started_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT);")
+        conn.execute("INSERT INTO tasks(id,status,title) VALUES ('t1','todo','hello')")
+        conn.commit(); conn.close()
+        _spec2=_ilu2.spec_from_file_location('feedd_real', str(_pl.Path(__file__).parent.parent / 'feedd.py')); _mod2=_ilu2.module_from_spec(_spec2); _spec2.loader.exec_module(_mod2)
+        cards = _mod2.read_board_state(td/"real.db")
+        assert len(cards)==1 and cards[0]["task_id"]=="t1", f"read_board_state failed on real schema: {cards}"

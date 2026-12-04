@@ -1,0 +1,10 @@
+[Unit]
+Description=Run estate feed daemon
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=0
+Unit=estate-feed.service
+
+[Install]
+WantedBy=timers.target

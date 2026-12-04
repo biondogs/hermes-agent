@@ -116,14 +116,46 @@ def cmd_health(args):
     print("no health data")
     return 1
 
+def cmd_hardware(args):
+    root = Path(args.feed_root)
+    # try per-board hardware.json, fallback to estate
+    if args.board:
+        p = root / "boards" / args.board / "hardware.json"
+    else:
+        p = root / "estate" / "hardware.json"
+    if not p.exists():
+        print("no hardware data (hwpulse has not run yet)")
+        return 1
+    data = json.loads(p.read_text())
+    gen = data.get("generated_at", "?")
+    stale = ""
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(gen.replace("Z","+00:00"))
+        age = time.time() - dt.timestamp()
+        if age > 180:
+            stale = f" STALE {int(age)}s"
+    except Exception:
+        pass
+    print(f"hardware · {gen}{stale} · source=hwpulse")
+    for h in data.get("hosts", []):
+        print(f"  {h.get('host','?'):<14} {h.get('state','?'):<20} {h.get('board','')}")
+    if not data.get("hosts"):
+        print("  (no watched hosts — say 'watch <id>' to start)")
+    # lane ages
+    for cluster, age in (data.get("lane_age_seconds") or {}).items():
+        if age is not None:
+            print(f"  lane {cluster}: {int(age)}s ago")
+    if stale:
+        print(f"  WARNING: hardware feed stale{stale}")
+    return 0
+
 def main():
     ap = argparse.ArgumentParser(prog="feedctl")
     ap.add_argument("--feed-root", default=str(FEED_ROOT_DEFAULT))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in [("summary", cmd_summary), ("stalled", cmd_stalled), ("card", cmd_card), ("health", cmd_health)]:
+    for name, fn in [("summary", cmd_summary), ("stalled", cmd_stalled), ("card", cmd_card), ("health", cmd_health), ("hardware", cmd_hardware)]:
         COMMANDS[name] = fn
-    # also allow externally registered commands (P1c-a adds hardware)
-    # register builtins if not already
     p = sub.add_parser("summary")
     p.add_argument("--board", default=None)
     p = sub.add_parser("stalled")
@@ -133,9 +165,8 @@ def main():
     p.add_argument("--board", default=None)
     p = sub.add_parser("health")
     p.add_argument("--board", default=None)
-    # extension point: if P1c-a registered 'hardware', add its parser
-    if "hardware" in COMMANDS and "hardware" not in [a.choices for a in sub._choices_actions if hasattr(a,'choices')][0] if sub._choices_actions else []:
-        pass
+    p = sub.add_parser("hardware")
+    p.add_argument("--board", default=None)
 
     args = ap.parse_args()
     fn = COMMANDS.get(args.cmd)

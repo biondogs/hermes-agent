@@ -1,0 +1,167 @@
+schema: inv-v0
+machines:
+  - id: ga01
+    kind: server
+    environment: core
+    address: ga01
+    access: local
+    lock: none
+    credential: null
+    note: "XE9680, 8x Gaudi3"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gh201
+    kind: server
+    environment: core
+    address: gh201
+    access: ssh
+    lock: none
+    credential: null
+    note: "GH200, qwen36-fast"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gh207
+    kind: server
+    environment: skipjack-prototype
+    address: gh207
+    access: ssh
+    lock: prototype
+    credential: null
+    note: "8x H200"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gh208
+    kind: server
+    environment: skipjack-prototype
+    address: gh208
+    access: ssh
+    lock: prototype
+    credential: null
+    note: "8x H200 via gh207"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gargantua01
+    kind: server
+    environment: g01
+    address: gargantua01
+    access: ssh
+    lock: none
+    credential: null
+    note: "4x A100-80GB K8s"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gargantua02
+    kind: server
+    environment: g01
+    address: gargantua02
+    access: ssh
+    lock: none
+    credential: null
+    note: "4x A100-80GB K8s"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gargantua03
+    kind: server
+    environment: g01
+    address: gargantua03
+    access: ssh
+    lock: none
+    credential: null
+    note: "4x A100-80GB K8s"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gpu416
+    kind: server
+    environment: g02
+    address: gpu416
+    access: ssh
+    lock: frozen
+    credential: null
+    note: "8x H200 hornet trio — heartbeat only, needs FREEZE gate"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gpu417
+    kind: server
+    environment: g02
+    address: gpu417
+    access: ssh
+    lock: frozen
+    credential: null
+    note: "8x H200 hornet trio — heartbeat only, needs FREEZE gate"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: gpu418
+    kind: server
+    environment: g02
+    address: gpu418
+    access: ssh
+    lock: frozen
+    credential: null
+    note: "8x H200 hornet trio — heartbeat only, needs FREEZE gate"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: e01
+    kind: server
+    environment: core
+    address: e01
+    access: ssh
+    lock: none
+    credential: null
+    note: "R770, 1x L4"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: e02
+    kind: server
+    environment: core
+    address: e02
+    access: ssh
+    lock: none
+    credential: null
+    note: "R760xa, 2x Intel Max 1100 + Arc A380"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: rico
+    kind: nas
+    environment: core
+    address: rico
+    access: ssh
+    lock: none
+    credential: null
+    note: "R740xd NAS, V100, BigShark pool"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: skipjack
+    kind: server
+    environment: skipjack
+    address: mgmt02
+    access: ssh
+    lock: production
+    credential: null
+    note: "Slurm head mgmt02 — report only, needs production OK"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}
+  - id: jarvis-win
+    kind: laptop
+    environment: core
+    address: mobile
+    access: winssh
+    lock: none
+    credential: null
+    note: "Windows laptop RTX 4000 Ada — never alarms, asleep is normal"
+    status: active
+    watched: false
+    election: {choice: null, by: null, at: null, words: null, where: null}

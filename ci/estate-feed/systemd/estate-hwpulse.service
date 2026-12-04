@@ -1,0 +1,9 @@
+[Unit]
+Description=Estate hardware pulse (hwpulse) — minute probe of watched hosts
+Wants=estate-hwpulse.timer
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/hwpulse --inventory-root %h/.hermes/inventory --feed-root %h/.hermes/steward/feed --textfile-dir /local/compose/aistack/node-exporter-textfile
+LockPersonality=yes
+NoNewPrivileges=yes

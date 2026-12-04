@@ -973,10 +973,7 @@ def oc_feed(now, cfg, st, home, act):
         if health.get("unknown_count", 0) == 0 and health.get("board_error_count", 0) == 0:
             exp = health.get("boards_expected")
             seen = health.get("boards_seen")
-            if isinstance(exp, int) and isinstance(seen, int):
-                if exp == seen:
-                    proof = True
-            else:
+            if isinstance(exp, int) and isinstance(seen, int) and exp == seen:
                 proof = True
     tag = OC_TAG_FEED
     inc_key = "feed|lag"

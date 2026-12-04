@@ -156,6 +156,47 @@ class TestT15(unittest.TestCase):
         self.assertIn("feed|lag", self.st.get("incidents", {}))
         self.assertEqual([c for c in self.alerts() if "--close" in c], [])
 
+    def test_malformed_health_empty_never_clears(self):
+        """F3-2: health={} must never clear a live incident (contract v2 requires int boards fields)."""
+        now = time.time()
+        write_blind_feed_state(self.rig.home, now - 300)
+        self.feed_step(now)
+        self.alerts()
+        self.assertIn("feed|lag", self.st.get("incidents", {}))
+        for i in range(3):
+            write_feed_state(self.rig.home, now + 10 + i*10, boards={"a": {"moving": 0, "waiting": 0, "stalled": 0}}, health={})
+            self.feed_step(now + 10 + i*10)
+        self.assertIn("feed|lag", self.st.get("incidents", {}), "health={} must never clear")
+        self.assertEqual([c for c in self.alerts() if "--close" in c], [])
+
+    def test_malformed_health_missing_boards_never_clears(self):
+        """F3-2: health without boards_expected/seen must never clear."""
+        now = time.time()
+        write_blind_feed_state(self.rig.home, now - 300)
+        self.feed_step(now)
+        self.alerts()
+        self.assertIn("feed|lag", self.st.get("incidents", {}))
+        h = {"unknown_count": 0, "board_error_count": 0}
+        for i in range(3):
+            write_feed_state(self.rig.home, now + 10 + i*10, boards={"a": {"moving": 0, "waiting": 0, "stalled": 0}}, health=h)
+            self.feed_step(now + 10 + i*10)
+        self.assertIn("feed|lag", self.st.get("incidents", {}), "health without boards fields must never clear")
+        self.assertEqual([c for c in self.alerts() if "--close" in c], [])
+
+    def test_v2_healthy_still_clears_in_two(self):
+        """Contract v2 healthy fixture must still clear in 2 consecutive proofs."""
+        now = time.time()
+        write_blind_feed_state(self.rig.home, now - 300)
+        self.feed_step(now)
+        self.alerts()
+        v2 = {"boards_expected": 1, "boards_seen": 1, "unknown_count": 0, "board_error_count": 0, "errors_total": 0, "max_lag_s": 0}
+        write_feed_state(self.rig.home, now + 10, boards={"a": {"moving": 0, "waiting": 0, "stalled": 0}}, health=v2)
+        self.feed_step(now + 10)
+        self.assertIn("feed|lag", self.st.get("incidents", {}), "needs 2 consecutive")
+        self.feed_step(now + 20)
+        self.assertNotIn("feed|lag", self.st.get("incidents", {}))
+        self.assertTrue(any("--close" in c for c in self.alerts()))
+
     def test_board_error_leg_first(self):
         now = time.time()
         h = {"boards_expected": 2, "boards_seen": 2, "unknown_count": 11, "board_error_count": 1, "errors_total": 1, "max_lag_s": 0}

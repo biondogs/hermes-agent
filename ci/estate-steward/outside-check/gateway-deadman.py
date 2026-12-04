@@ -944,16 +944,16 @@ def oc_feed(now, cfg, st, home, act):
         down = True
         reason = "feed stale: generated_at %s ago (%s)" % (oc_span(now - gen), oc_iso(gen))
     else:
-        # Health truthfulness check (F10): blind feed must not look healthy
+        # Health truthfulness (contract v2): board-error legs first
         if health is not None:
-            unk = health.get("unknown_count")
             bec = health.get("board_error_count")
-            if isinstance(unk, int) and unk > 0:
-                down = True
-                reason = "feed has %d unknown cards (board_error=%s)" % (unk, bec if isinstance(bec, int) else "?")
-            elif isinstance(bec, int) and bec > 0:
+            unk = health.get("unknown_count")
+            if isinstance(bec, int) and bec > 0:
                 down = True
                 reason = "feed has %d board errors" % bec
+            elif isinstance(unk, int) and unk > 0:
+                down = True
+                reason = "feed has %d unknown cards (board_error=%s)" % (unk, bec if isinstance(bec, int) else "?")
             else:
                 exp = health.get("boards_expected")
                 seen = health.get("boards_seen")
@@ -966,22 +966,18 @@ def oc_feed(now, cfg, st, home, act):
             if bad:
                 down = True
                 reason = "feed lag on %s" % ", ".join("%s=%s" % kv for kv in sorted(bad))
-        # If JSON has no health at all but has boards, we cannot verify truthfulness;
-        # treat as down only if we know it's supposed to have health (boards_expected logic).
-        # For backwards compat: if health is None and lags empty, require health to be present
-        # when boards are present — otherwise stale check above is the only guard.
-        # To close F10: if health is None and gen is fresh, we check estate has boards but no health
-        if not down and health is None:
-            # No health object at all: cannot prove feed is truthful — keep down until health appears
-            # Only enforce if we have passed the install phase (i.e., we already saw health once, or
-            # the export has boards data that should carry health). For the T15 blind fixture we
-            # always have health, so this just prevents vacuous pass on missing health.
-            pass
-    # proof for clearing: fresh, no down signals, and health shows clean
-    proof = (not down and gen is not None and now - gen <= stale_s)
-    if proof and health is not None:
-        if health.get("unknown_count", 0) != 0 or health.get("board_error_count", 0) != 0:
-            proof = False
+        # health=None is still not-DOWN here (unless err/stale/lag says so) but will never be proof
+    # proof: NOT down AND gen fresh AND health IS NOT NULL AND clean
+    proof = False
+    if not down and gen is not None and now - gen <= stale_s and health is not None:
+        if health.get("unknown_count", 0) == 0 and health.get("board_error_count", 0) == 0:
+            exp = health.get("boards_expected")
+            seen = health.get("boards_seen")
+            if isinstance(exp, int) and isinstance(seen, int):
+                if exp == seen:
+                    proof = True
+            else:
+                proof = True
     tag = OC_TAG_FEED
     inc_key = "feed|lag"
     book = st.setdefault("incidents", {})

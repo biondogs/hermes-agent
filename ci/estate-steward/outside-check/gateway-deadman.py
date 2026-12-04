@@ -960,20 +960,17 @@ def oc_feed(now, cfg, st, home, act):
         elif isinstance(health.get("board_error_count"), int) and health["board_error_count"] > 0:
             down = True
             reason = "feed has %d board errors" % health["board_error_count"]
-        # R2-M4: consume errors_total and max_lag_s if non-zero
+        # R2-M4/R3-2: errors_total is informational (no page alone) but surfaced in summary.
+        # R3-3 relay fix: _health_max_lag is health.max_lag_s mirrored into lags; it must not
+        # trigger the legacy v!=0 page — the dedicated max_lag_s>stale_s check above governs it.
         if not down:
-            et = health.get("errors_total")
-            if isinstance(et, int) and et > 0:
-                # informational — do not page on errors_total alone (would flap on transient
-                # board blips already covered by board_error_count), but surface in summary.
-                pass
             ml = health.get("max_lag_s")
             if isinstance(ml, (int, float)) and ml > stale_s:
                 down = True
                 reason = "feed max_lag_s %s > %s" % (ml, int(stale_s))
-        # legacy lag check
+        # legacy lag check (ignore _health_max_lag — governed by the staleness check above)
         if not down:
-            bad = [(k, v) for k, v in lags.items() if v != 0]
+            bad = [(k, v) for k, v in lags.items() if k != "_health_max_lag" and v != 0]
             if bad:
                 down = True
                 reason = "feed lag on %s" % ", ".join("%s=%s" % kv for kv in sorted(bad))
@@ -1028,6 +1025,13 @@ def oc_feed(now, cfg, st, home, act):
                 return summary, (gen + stale_s if gen else None)
         else:
             summary = "feed ok"
+            # R3-2: surface errors_total honestly in the ok line when non-zero
+            try:
+                et = health.get("errors_total") if health else None
+                if isinstance(et, int) and et > 0:
+                    summary += " (errors_total=%d)" % et
+            except Exception:
+                pass
         return summary, (gen + stale_s if gen else None)
 
 def oc_findings(now, cfg, st, home):

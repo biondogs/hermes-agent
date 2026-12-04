@@ -244,11 +244,18 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
         errors_total = int(errors_total[0]) if errors_total and errors_total[0] is not None else 0
     except Exception:
         errors_total = 0
-    # max_lag_s: wall-clock staleness of generated_at would be 0 at export; measure DB staleness
-    # as max gap of last_tick_at freshness (R2-M4: was hardcoded 0)
-    # For now report 0 when tick is fresh; external readers compute now-gen.
-    # Keep contract honest: if we have boards, max_lag_s is 0 when fresh.
-    max_lag_s = 0
+    # max_lag_s: real staleness — gap since previous tick (R3-3: was hardcoded 0).
+    # 0 on first tick or when ticking on schedule; >0 only when ticks were delayed.
+    try:
+        prev = conn.execute("SELECT last_tick_at FROM monitor_health WHERE id=1").fetchone()
+        prev_ts = float(prev[0]) if prev and prev[0] is not None else None
+    except Exception:
+        prev_ts = None
+    max_lag_s = int(now - prev_ts) if prev_ts is not None and now > prev_ts else 0
+    if max_lag_s < 0:
+        max_lag_s = 0
+    if max_lag_s > 86400:
+        max_lag_s = 86400
     health = {
         "boards_expected": len(boards),
         "boards_seen": len(per_board_cards),

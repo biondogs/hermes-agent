@@ -33,13 +33,28 @@ class Inotify:
         r, _, _ = select.select([self.fd], [], [], timeout)
         return bool(r)
 
-    def drain(self) -> None:
+    def drain(self) -> list[tuple[int, str]] | None:
+        """Drain inotify fd and return list of (wd, name) events. None if fd unavailable."""
         if self.fd < 0:
-            return
+            return None
         try:
-            os.read(self.fd, 4096)
+            data = os.read(self.fd, 8192)
         except Exception:
-            pass
+            return []
+        events: list[tuple[int, str]] = []
+        # inotify_event: wd(4) mask(4) cookie(4) len(4) + name
+        import struct
+        off = 0
+        while off + 16 <= len(data):
+            wd, mask, cookie, nlen = struct.unpack_from("iIII", data, off)
+            off += 16
+            name = ""
+            if nlen:
+                raw = data[off:off+nlen]
+                off += nlen
+                name = raw.split(b"\x00", 1)[0].decode(errors="ignore")
+            events.append((wd, name))
+        return events
 
     def close(self) -> None:
         if self.fd >= 0:

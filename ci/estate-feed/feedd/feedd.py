@@ -34,17 +34,30 @@ except ImportError:
     import feedd.boardcfg as boardcfg_mod
     load_boardcfg = boardcfg_mod.load
 
-DISCOVER_ROOT = Path.home() / ".hermes" / "kanban"
+def kanban_home() -> Path:
+    """Mirror hermes_cli.kanban_db.kanban_home(): HERMES_KANBAN_HOME else ~/.hermes. No Hermes import."""
+    override = os.environ.get("HERMES_KANBAN_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".hermes"
+
+
 FEED_ROOT_DEFAULT = Path.home() / ".hermes" / "steward" / "feed"
 POISON_THRESHOLD = 3
 
-def discover_boards(root: Path = DISCOVER_ROOT) -> dict[str, Path]:
+# Back-compat alias: old code used DISCOVER_ROOT == ~/.hermes/kanban.
+# Now discovery is rooted at kanban_home(); keep alias for external tests.
+DISCOVER_ROOT = Path.home() / ".hermes" / "kanban"
+
+def discover_boards(root: Path | None = None) -> dict[str, Path]:
     """Mirror list_boards: default + boards/<slug>/kanban.db, skip _archived and stray default."""
+    if root is None:
+        root = kanban_home()
     out: dict[str, Path] = {}
     main = root / "kanban.db"
     if main.exists() and main.stat().st_size > 0:
         out["default"] = main
-    boards_dir = root / "boards"
+    boards_dir = root / "kanban" / "boards"
     if boards_dir.is_dir():
         for p in boards_dir.iterdir():
             if p.name.startswith("_archived"):
@@ -55,6 +68,12 @@ def discover_boards(root: Path = DISCOVER_ROOT) -> dict[str, Path]:
             if db.exists() and db.stat().st_size > 0:
                 out[p.name] = db
     return out
+
+
+def is_relevant_inotify_event(name: str) -> bool:
+    """Filter for kanban_home watch: only kanban.db* events are relevant.
+    Board-dir watches are always relevant (any WAL file change matters)."""
+    return name.startswith("kanban.db") if name else False
 
 
 def probe_board_schema(board_db: Path) -> None:
@@ -339,7 +358,14 @@ def main():
         probe_board_schema(p)
     for b, p in boards.items():
         inot.add_watch(str(p.parent))
-    inot.add_watch(str(DISCOVER_ROOT / "boards"))
+    # Watch kanban_home for default DB writes,_filtered to kanban.db* to avoid storm from ~/.hermes churn.
+    # Also watch boards dir for create/move of new board subdirs.
+    kh = kanban_home()
+    wd_home = inot.add_watch(str(kh))
+    wd_boards = inot.add_watch(str(kh / "kanban" / "boards"))
+    # stash for filtering (home wd only allows kanban.db* names)
+    _home_wds = {wd_home} if wd_home >= 0 else set()
+    _board_wds = {wd_boards} if wd_boards >= 0 else set()
 
     def do_tick():
         nonlocal boards
@@ -356,9 +382,27 @@ def main():
     while True:
         has_ev = inot.has_events(timeout=0.5)
         if has_ev:
-            inot.drain()
-            do_tick()
-            last_poll = time.time()
+            events = inot.drain()
+            # Filter: home-dir events only count if filename is kanban.db*; other watches always relevant.
+            relevant = False
+            if events is None:
+                # fallback: no parsed events (e.g. fd unavailable) -> tick anyway
+                relevant = True
+            else:
+                for wd, name in events:
+                    if wd in _home_wds:
+                        if is_relevant_inotify_event(name):
+                            relevant = True
+                            break
+                    else:
+                        relevant = True
+                        break
+            if relevant:
+                do_tick()
+                last_poll = time.time()
+            else:
+                # drain was irrelevant storm (e.g. ~/.hermes/config.yaml write) -> do not tick
+                pass
         # 2s fallback poll
         if time.time() - last_poll >= 2.0:
             do_tick()

@@ -320,3 +320,75 @@ def test_fingerprint_swap_triggers_alarm():
         _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
         c=sqlite3.connect(feed_db); epoch4=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; c.close()
         assert epoch4==epoch3, f"second tick on same DB must not bump again: {epoch3}->{epoch4}"
+
+# F13: kanban_home layout — default at <root>/kanban.db, not <root>/kanban/kanban.db
+def test_f13_discover_real_core_layout():
+    """Real Hermes layout: root/kanban.db + root/kanban/boards/{a,b} + zero-byte stub + _archived."""
+    import importlib.util as _ilu, tempfile, sqlite3
+    from pathlib import Path as _P
+    with tempfile.TemporaryDirectory() as td:
+        td = _P(td)
+        root = td / "hermes_home"
+        root.mkdir()
+        # main board at <root>/kanban.db (non-empty)
+        (root / "kanban.db").write_bytes(b"\x00" * 100)
+        boards = root / "kanban" / "boards"
+        boards.mkdir(parents=True)
+        for slug in ("a", "b"):
+            d = boards / slug
+            d.mkdir()
+            (d / "kanban.db").write_bytes(b"\x00" * 100)
+        # zero-byte default stub must be skipped
+        ddef = boards / "default"
+        ddef.mkdir()
+        (ddef / "kanban.db").write_bytes(b"")
+        # _archived must be skipped
+        dar = boards / "_archived-x"
+        dar.mkdir()
+        (dar / "kanban.db").write_bytes(b"\x00" * 100)
+        spec = _ilu.spec_from_file_location('feedd_f13', str(_P(__file__).parent.parent / 'feedd.py'))
+        mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+        found = mod.discover_boards(root)
+        assert set(found.keys()) == {"default", "a", "b"}, f"discovered {found}"
+        assert found["default"] == root / "kanban.db"
+
+def test_f13_hermes_kanban_home_override():
+    """HERMES_KANBAN_HOME moves the root."""
+    import importlib.util as _ilu, tempfile, os as _os
+    from pathlib import Path as _P
+    with tempfile.TemporaryDirectory() as td:
+        td = _P(td)
+        root = td / "custom_home"
+        root.mkdir()
+        (root / "kanban.db").write_bytes(b"\x00" * 50)
+        spec = _ilu.spec_from_file_location('feedd_f13b', str(_P(__file__).parent.parent / 'feedd.py'))
+        # set env override
+        old = _os.environ.get("HERMES_KANBAN_HOME")
+        _os.environ["HERMES_KANBAN_HOME"] = str(root)
+        try:
+            mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+            assert mod.kanban_home() == root
+            found = mod.discover_boards()
+            assert "default" in found and found["default"] == root / "kanban.db"
+        finally:
+            if old is None:
+                _os.environ.pop("HERMES_KANBAN_HOME", None)
+            else:
+                _os.environ["HERMES_KANBAN_HOME"] = old
+
+def test_f13_inotify_filter_bounds_storm():
+    """Home-dir watch must filter to kanban.db* names; unrelated churn is irrelevant."""
+    import importlib.util as _ilu
+    from pathlib import Path as _P
+    spec = _ilu.spec_from_file_location('feedd_f13c', str(_P(__file__).parent.parent / 'feedd.py'))
+    mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+    assert mod.is_relevant_inotify_event("kanban.db") is True
+    assert mod.is_relevant_inotify_event("kanban.db-wal") is True
+    assert mod.is_relevant_inotify_event("kanban.db-shm") is True
+    assert mod.is_relevant_inotify_event("config.yaml") is False
+    assert mod.is_relevant_inotify_event("kanban") is False
+    assert mod.is_relevant_inotify_event("") is False
+    # also check inotify.py drain parsing via fake fd (unit: drain on -1 returns None)
+    from inotify import Inotify as _Inot
+    ino = _Inot(); ino.fd = -1
+    assert ino.drain() is None

@@ -1,7 +1,24 @@
-TWIN RECEIPT: preflight against current Hermes commit 374d5cbd5a60d23c433969db967f8517967aafce
-rc:0
-{
-  "timestamp": "2026-11-20T02:55:00Z",
-  "overall": "pass",
-  "live": {
-    "sha": "0d02da25a03ca18bab79ffd91961669ccac84b2a",
+=== TWIN-RECEIPT v1 ===
+container: hermes-estate-twin (hermes-estate-twin:latest)
+interpreter: Python 3.13.5 pytest 9.1.1
+twin hermes-agent HEAD: cf909134eec628961774c61b618f8b1f510560ff
+software-co tip: fa74242c87 estate-feed/w3-update-preflight (rework)
+base: b087751413
+sync: STALE - twin predates software-co (software-co not mirrored; preflight ci/ tar copied in)
+method: tar of ci/estate-feed/preflight into twin + docker exec pytest (per CI-CONTAINERS-GUIDANCE 6a)
+date: 2026-12-04T21:57:07Z
+branch: estate-feed/w3-update-preflight
+---
+============================= test session starts ==============================
+platform linux -- Python 3.13.5, pytest-9.1.1, pluggy-1.7.0 -- /usr/bin/python3
+7 passed in 0.41s
+ci/estate-feed/preflight/tests/test_preflight.py::test_preflight_refuses_on_missing_column PASSED
+ci/estate-feed/preflight/tests/test_preflight.py::test_preflight_refuses_on_missing_body PASSED
+ci/estate-feed/preflight/tests/test_preflight.py::test_preflight_refuses_on_any_of_10 PASSED
+ci/estate-feed/preflight/tests/test_preflight.py::test_preflight_passes_on_unchanged PASSED
+ci/estate-feed/preflight/tests/test_preflight.py::test_preflight_new_kind_warns_but_passes PASSED
+ci/estate-feed/preflight/tests/test_preflight.py::test_preflight_known_kind_no_warning PASSED
+ci/estate-feed/preflight/tests/test_preflight.py::test_uses_feedd_contracts PASSED
+---
+patch check: git apply --check PASS (update-script-preflight.patch)
+wrapper check: --repo with no value exits 2 with usage (not infinite loop)

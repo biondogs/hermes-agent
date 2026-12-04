@@ -50,14 +50,15 @@ def classify_host(pulls: list[dict], thresholds: dict | None = None) -> tuple[st
     qp = th.get("quiet_pulls", QUIET_PULLS)
     dp = th.get("down_pulls", DOWN_MIN)
     if fails >= qp:
-        # DOWN requires both: enough consecutive fails AND independent second source confirms
+        # DOWN requires both: enough consecutive fails AND independent second source agrees
         if fails >= dp and last.get("second_source_ok") is True:
             return DOWN, ["quiet 10m, second source confirms"]
         return QUIET, [f"missed {fails} pulls"]
     if not last.get("ok"):
         if last.get("ping_ok") and not last.get("ssh_ok"):
             return REACHABLE_SSH_FAILING, ["ping ok, ssh failing"]
-        return QUIET, ["last pull failed"]
+        # below the quiet threshold: transient miss, not quiet (v4: quiet needs 3)
+        return UP, [f"transient miss ({fails}/{qp})"]
     # ok pull: check degradation
     reasons = []
     m = last.get("metrics") or {}

@@ -111,7 +111,17 @@ def tick(inventory_root: Path | None = None, feed_root: Path | None = None,
 
         if reasons and state == "degraded":
             state = f"degraded({', '.join(reasons)})"
-        rec = export_host_record(mid, board, state, metrics, source)
+        # age_seconds: seconds since the last successful pull, computed from history
+        age_seconds = 0
+        for p in reversed(history):
+            if p.get("ok") and p.get("at"):
+                try:
+                    t = datetime.fromisoformat(p["at"])
+                    age_seconds = max(0, int((datetime.now(timezone.utc) - t).total_seconds()))
+                except Exception:
+                    pass
+                break
+        rec = export_host_record(mid, board, state, metrics, source, age_seconds=age_seconds)
         rec["ok"] = ok
         hosts.append(rec)
         all_hosts.append(rec)

@@ -183,27 +183,43 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
             continue
         board_configs.setdefault(board, "config: ok")
         try:
-            fp = board_fingerprint(db_path)
             try:
                 ino = db_path.stat().st_ino
             except Exception:
                 ino = None
+            # load previous fingerprint + cursor
             prev_fp = None
+            prev_cursor = None
             try:
-                r = conn.execute("SELECT fingerprint FROM board_cursor WHERE board=?", (board,)).fetchone()
+                r = conn.execute("SELECT fingerprint, last_event_id FROM board_cursor WHERE board=?", (board,)).fetchone()
                 if r:
                     prev_fp = r[0]
+                    prev_cursor = r[1]
             except Exception:
-                prev_fp = None
-            if prev_fp is not None and fp != prev_fp:
+                pass
+            from feedd.rebuild import current_max_event_id as _max_id
+            cur_max = _max_id(db_path)
+            # compute expected fingerprint anchored at previous cursor (stable check)
+            # and current fingerprint anchored at current max
+            fp = None
+            expected_fp = None
+            try:
+                if prev_fp is not None and prev_cursor:
+                    expected_fp = board_fingerprint(db_path, anchor_id=prev_cursor)
+                fp = board_fingerprint(db_path, anchor_id=cur_max)
+            except Exception:
+                # fallback stable without anchor
+                fp = board_fingerprint(db_path)
+            # alarm only when anchored content changed
+            if prev_fp is not None and expected_fp is not None and expected_fp != prev_fp:
                 try:
-                    conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"fingerprint mismatch {board}: {prev_fp} -> {fp}",))
+                    conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"fingerprint mismatch {board}: {prev_fp} -> {expected_fp}",))
                     conn.execute("DELETE FROM card_state WHERE board=?", (board,))
                     bump_epoch(conn)
-                    fingerprint_alarms.append(f"board {board} fingerprint changed {prev_fp} -> {fp}")
+                    fingerprint_alarms.append(f"board {board} fingerprint changed {prev_fp} -> {expected_fp}")
                 except Exception:
                     pass
-            conn.execute("INSERT OR REPLACE INTO board_cursor(board, db_path, db_inode, fingerprint) VALUES (?,?,?,?)", (board, str(db_path), ino, fp))
+            conn.execute("INSERT OR REPLACE INTO board_cursor(board, db_path, db_inode, fingerprint, last_event_id) VALUES (?,?,?,?,?)", (board, str(db_path), ino, fp, cur_max if cur_max is not None else 0))
         except Exception as e:
             try:
                 conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"fingerprint error {board}: {e}",))

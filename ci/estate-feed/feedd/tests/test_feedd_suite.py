@@ -96,18 +96,26 @@ def test_t13_rebuild_bumps_epoch():
         assert e2==e1+1
         conn.close()
 
-# T14 fingerprint mismatch
-def test_t14_fingerprint_changes():
+# T14 fingerprint stable under appends (F3-1 fix)
+def test_t14_fingerprint_stable_under_append():
+    """Benign append must NOT change fingerprint anchored at previous cursor."""
     with tempfile.TemporaryDirectory() as td:
         td=Path(td)
         p=td/"board.db"
         conn=sqlite3.connect(p)
         conn.executescript("CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','created', 1000);")
         conn.commit(); conn.close()
-        f1=board_fingerprint(p)
+        f1=board_fingerprint(p, anchor_id=1)
         conn=sqlite3.connect(p); conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t2','created', 2000)"); conn.commit(); conn.close()
-        f2=board_fingerprint(p)
-        assert f1!=f2
+        f2=board_fingerprint(p, anchor_id=1)
+        assert f1==f2, f"append must not change fingerprint at old anchor: {f1} vs {f2}"
+        # anchored at new id gives different value (cursor advanced) but old anchor check is stable
+        f3=board_fingerprint(p, anchor_id=2)
+        assert f3 != f1
+        # rewrite of anchored row DOES change fingerprint
+        conn=sqlite3.connect(p); conn.execute("UPDATE task_events SET payload='tampered' WHERE id=1"); conn.commit(); conn.close()
+        f4=board_fingerprint(p, anchor_id=1)
+        assert f4 != f1, "rewrite of anchored row must change fingerprint"
 
 # T17 fence (--board isolation at export level)
 def test_t17_board_isolation():
@@ -251,12 +259,64 @@ def test_fingerprint_stored_and_mismatch_alarm():
         c2=sqlite3.connect(feed_db); row=c2.execute("SELECT fingerprint FROM board_cursor WHERE board='testboard'").fetchone(); c2.close()
         assert row and row[0], f"fingerprint not stored: {row}"
         fp1=row[0]
-        # mutate board to change fingerprint
-        conn=sqlite3.connect(board_db); conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t2','created', 2000)"); conn.commit(); conn.close()
+        # mutate anchored row to trigger mismatch (rewrite, not append)
+        conn=sqlite3.connect(board_db); conn.execute("UPDATE task_events SET payload='tampered' WHERE id=1"); conn.commit(); conn.close()
         _mod5.tick_once(feed_db, feed_root, {"testboard": board_db})
         c3=sqlite3.connect(feed_db); row2=c3.execute("SELECT fingerprint FROM board_cursor WHERE board='testboard'").fetchone(); err=c3.execute("SELECT errors_total, last_error FROM monitor_health WHERE id=1").fetchone(); c3.close()
-        assert row2 and row2[0] != fp1, f"fingerprint should change after mutation"
+        assert row2 and row2[0] != fp1, f"fingerprint should change after anchored rewrite"
         assert err and err[0] and err[0] >= 1 and "fingerprint mismatch" in (err[1] or ""), f"mismatch should increment errors_total and last_error: {err}"
         estate=_json3.loads((feed_root/"estate"/"state.json").read_text())
         assert "fingerprint_alarms" in estate or estate.get("health",{}).get("fingerprint_mismatch"), f"exported alarm missing: {estate}"
 
+
+def test_fingerprint_append_no_alarm():
+    """F3-1: benign heartbeat append must NOT alarm, epoch/errors unchanged."""
+    import tempfile, sqlite3, pathlib as _pl6, importlib.util as _ilu6, json as _json4
+    with tempfile.TemporaryDirectory() as td:
+        td=_pl6.Path(td)
+        board_db = td/"board.db"
+        conn=sqlite3.connect(board_db); conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT); INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','created', 1000);"); conn.commit(); conn.close()
+        _spec=_ilu6.spec_from_file_location('feedd_append', str(_pl6.Path(__file__).parent.parent / 'feedd.py')); _mod=_ilu6.module_from_spec(_spec); _spec.loader.exec_module(_mod)
+        feed_root=td/"feed"; feed_db=feed_root/"feed.db"
+        _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c=sqlite3.connect(feed_db); epoch1=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; err1=c.execute("SELECT errors_total FROM monitor_health WHERE id=1").fetchone()[0]; c.close()
+        # benign append
+        conn=sqlite3.connect(board_db); conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','heartbeat', 2000)"); conn.commit(); conn.close()
+        _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c=sqlite3.connect(feed_db); epoch2=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; err2=c.execute("SELECT errors_total FROM monitor_health WHERE id=1").fetchone()[0]; c.close()
+        assert epoch2==epoch1, f"benign append must not bump epoch: {epoch1}->{epoch2}"
+        assert (err2 or 0)==(err1 or 0), f"benign append must not increment errors_total: {err1}->{err2}"
+        estate=_json4.loads((feed_root/"estate"/"state.json").read_text())
+        assert not estate.get("fingerprint_alarms") and not estate.get("health",{}).get("fingerprint_mismatch"), f"benign append must not export alarm: {estate}"
+
+def test_fingerprint_swap_triggers_alarm():
+    """T14: swap DB for older copy must alarm exactly once + re-baseline."""
+    import tempfile, sqlite3, pathlib as _pl7, importlib.util as _ilu7, json as _json5, shutil
+    with tempfile.TemporaryDirectory() as td:
+        td=_pl7.Path(td)
+        board_db = td/"board.db"
+        conn=sqlite3.connect(board_db); conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT); INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','created', 1000); INSERT INTO task_events(task_id,kind,created_at) VALUES ('t2','created', 2000);"); conn.commit(); conn.close()
+        # save older copy (only first event)
+        older = td/"older.db"
+        conn=sqlite3.connect(older); conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT); INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','created', 1000);"); conn.commit(); conn.close()
+        _spec=_ilu7.spec_from_file_location('feedd_swap', str(_pl7.Path(__file__).parent.parent / 'feedd.py')); _mod=_ilu7.module_from_spec(_spec); _spec.loader.exec_module(_mod)
+        feed_root=td/"feed"; feed_db=feed_root/"feed.db"
+        _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c=sqlite3.connect(feed_db); epoch1=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; c.close()
+        # add heartbeat to create cursor beyond 1
+        conn=sqlite3.connect(board_db); conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','heartbeat', 3000)"); conn.commit(); conn.close()
+        _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c=sqlite3.connect(feed_db); epoch2=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; c.close()
+        assert epoch2==epoch1, "heartbeat append must not bump epoch"
+        # swap for older copy
+        shutil.copy(str(older), str(board_db))
+        _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c=sqlite3.connect(feed_db); epoch3=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; err=c.execute("SELECT errors_total, last_error FROM monitor_health WHERE id=1").fetchone(); c.close()
+        assert epoch3==epoch2+1, f"swap must bump epoch exactly once: {epoch2}->{epoch3}"
+        assert err and err[0] and err[0]>=1 and "fingerprint mismatch" in (err[1] or ""), f"swap must record mismatch: {err}"
+        estate=_json5.loads((feed_root/"estate"/"state.json").read_text())
+        assert estate.get("fingerprint_alarms") or estate.get("health",{}).get("fingerprint_mismatch"), f"swap must export alarm: {estate}"
+        # second tick on same older copy must NOT alarm again
+        _mod.tick_once(feed_db, feed_root, {"testboard": board_db})
+        c=sqlite3.connect(feed_db); epoch4=c.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()[0]; c.close()
+        assert epoch4==epoch3, f"second tick on same DB must not bump again: {epoch3}->{epoch4}"

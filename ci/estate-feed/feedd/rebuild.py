@@ -13,26 +13,49 @@ def quick_check(db_path: Path) -> bool:
     except Exception:
         return False
 
-def board_fingerprint(db_path: Path) -> str:
-    """Inode + first event id/time hash (cheap mismatch detection)."""
+def _row_hash(conn, event_id: int) -> str:
+    """Hash of a single task_events row by id (empty if missing)."""
+    try:
+        r = conn.execute("SELECT id, task_id, kind, payload, created_at FROM task_events WHERE id=?", (event_id,)).fetchone()
+        if r is None:
+            return "missing"
+        return hashlib.sha256(f"{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}".encode()).hexdigest()[:16]
+    except Exception:
+        return "error"
+
+def board_fingerprint(db_path: Path, anchor_id: int | None = None) -> str:
+    """Stable fingerprint: inode + first event + hash of row at anchor_id.
+    When anchor_id is None, uses no row hash (initial). Stable under appends
+    because last-event id is never included; only anchored content matters."""
     try:
         st = db_path.stat()
         inode = st.st_ino
     except Exception:
         inode = 0
     first = ""
+    anchor_hash = ""
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
         r = conn.execute("SELECT id, created_at FROM task_events ORDER BY id LIMIT 1").fetchone()
         if r:
             first = f"{r[0]}:{r[1]}"
-        r2 = conn.execute("SELECT id FROM task_events ORDER BY id DESC LIMIT 1").fetchone()
-        if r2:
-            first += f":{r2[0]}"
+        if anchor_id is not None:
+            anchor_hash = _row_hash(conn, anchor_id)
         conn.close()
     except Exception:
         pass
+    if anchor_id is not None:
+        return hashlib.sha256(f"{inode}:{first}:{anchor_id}:{anchor_hash}".encode()).hexdigest()[:16]
     return hashlib.sha256(f"{inode}:{first}".encode()).hexdigest()[:16]
+
+def current_max_event_id(db_path: Path) -> int | None:
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+        r = conn.execute("SELECT MAX(id) FROM task_events").fetchone()
+        conn.close()
+        return int(r[0]) if r and r[0] is not None else None
+    except Exception:
+        return None
 
 def disk_ok(path: Path, min_bytes: int = 1024**3) -> bool:
     try:

@@ -1,0 +1,22 @@
+--- hermes-update-with-hotfixes.sh
+
++++ hermes-update-with-hotfixes.sh
+
+@@ -496,6 +496,16 @@
+
+   exit 0
+ fi
+ 
++# --- W3(c) feedd preflight (fail-closed on mismatch, fail-open if twin down) ---
++if [ -n "${FEEDD_PREFLIGHT:-1}" ] && { [ -x "$HOME/.hermes/scripts/feedd-update-preflight.sh" ] || [ -x "/local/projects/software-co/ci/estate-feed/preflight/feedd-update-preflight.sh" ]; }; then
++  _PF="$HOME/.hermes/scripts/feedd-update-preflight.sh"
++  [ -x "$_PF" ] || _PF="/local/projects/software-co/ci/estate-feed/preflight/feedd-update-preflight.sh"
++  _CAND="$(git -C "$REPO" rev-parse origin/main 2>/dev/null || echo "")"
++  if [ -n "$_CAND" ]; then
++    if ! "$_PF" "$_CAND"; then _rc=$?; if [ $_rc -eq 2 ]; then echo "  preflight REFUSED - aborting update (feedd incompatible with candidate $_CAND)" >&2; exit 1; fi; echo "  preflight: twin unavailable - proceeding with alert (fail-open)" >&2; fi
++  fi
++fi
++
+ # ------------------------------------------------- 0b. self-baseline (optional)
+ BASELINE_FAILS=""
+ if [ "$SKIP_TESTS" = 0 ] && [ -x "$REPO/scripts/run_tests.sh" ]; then

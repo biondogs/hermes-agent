@@ -1,0 +1,7 @@
+TWIN RECEIPT: preflight against current Hermes commit 374d5cbd5a60d23c433969db967f8517967aafce
+rc:0
+{
+  "timestamp": "2026-11-20T02:55:00Z",
+  "overall": "pass",
+  "live": {
+    "sha": "0d02da25a03ca18bab79ffd91961669ccac84b2a",

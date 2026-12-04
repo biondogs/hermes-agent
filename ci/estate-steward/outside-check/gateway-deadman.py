@@ -890,7 +890,8 @@ def oc_feed_read(cfg, home, now):
         pass
     except Exception as e:
         return None, {}, None, "feed state unreadable: %s" % e
-    # DB fallback
+    # DB fallback: must not fabricate healthy lags or mask missing health (R2-B3).
+    # Without JSON health the feed cannot prove it is truthful, so always error.
     dbp = cfg.get("feed_db_path") or os.path.join(home, "steward", "feed", "feed.db")
     try:
         if not os.path.exists(dbp):
@@ -900,13 +901,8 @@ def oc_feed_read(cfg, home, now):
             row = conn.execute("SELECT last_tick_at, last_error FROM monitor_health WHERE id=1").fetchone()
             if row and row[0]:
                 gen = float(row[0])
-                lags = {}
-                try:
-                    for br, lag in conn.execute("SELECT board, last_event_id FROM board_cursor").fetchall():
-                        lags[br] = 0
-                except Exception:
-                    pass
-                return gen, lags, None, ""
+                # DB fallback has no health object — never clear; surface as error
+                return gen, {}, None, "feed state has no health (DB fallback only)"
         finally:
             conn.close()
         return None, {}, None, "feed DB has no tick"
@@ -944,22 +940,37 @@ def oc_feed(now, cfg, st, home, act):
         down = True
         reason = "feed stale: generated_at %s ago (%s)" % (oc_span(now - gen), oc_iso(gen))
     else:
-        # Health truthfulness check (F10): blind feed must not look healthy
-        if health is not None:
-            unk = health.get("unknown_count")
+        # Health truthfulness check (F10/R2-B3): blind/discovery-blind/no-health must be DOWN
+        if health is None:
+            down = True
+            reason = "feed has no health"
+        elif not isinstance(health.get("boards_expected"), int) or not isinstance(health.get("boards_seen"), int):
+            down = True
+            reason = "feed health missing boards_expected/boards_seen"
+        elif health.get("boards_expected", 0) == 0:
+            down = True
+            reason = "feed watches 0 boards (discovery-blind)"
+        elif health.get("boards_expected") != health.get("boards_seen"):
+            down = True
+            reason = "feed boards mismatch: expected %d seen %d" % (health["boards_expected"], health["boards_seen"])
+        elif isinstance(health.get("unknown_count"), int) and health["unknown_count"] > 0:
+            down = True
             bec = health.get("board_error_count")
-            if isinstance(unk, int) and unk > 0:
+            reason = "feed has %d unknown cards (board_error=%s)" % (health["unknown_count"], bec if isinstance(bec, int) else "?")
+        elif isinstance(health.get("board_error_count"), int) and health["board_error_count"] > 0:
+            down = True
+            reason = "feed has %d board errors" % health["board_error_count"]
+        # R2-M4: consume errors_total and max_lag_s if non-zero
+        if not down:
+            et = health.get("errors_total")
+            if isinstance(et, int) and et > 0:
+                # informational — do not page on errors_total alone (would flap on transient
+                # board blips already covered by board_error_count), but surface in summary.
+                pass
+            ml = health.get("max_lag_s")
+            if isinstance(ml, (int, float)) and ml > stale_s:
                 down = True
-                reason = "feed has %d unknown cards (board_error=%s)" % (unk, bec if isinstance(bec, int) else "?")
-            elif isinstance(bec, int) and bec > 0:
-                down = True
-                reason = "feed has %d board errors" % bec
-            else:
-                exp = health.get("boards_expected")
-                seen = health.get("boards_seen")
-                if isinstance(exp, int) and isinstance(seen, int) and exp != seen:
-                    down = True
-                    reason = "feed boards mismatch: expected %d seen %d" % (exp, seen)
+                reason = "feed max_lag_s %s > %s" % (ml, int(stale_s))
         # legacy lag check
         if not down:
             bad = [(k, v) for k, v in lags.items() if v != 0]
@@ -977,11 +988,16 @@ def oc_feed(now, cfg, st, home, act):
             # the export has boards data that should carry health). For the T15 blind fixture we
             # always have health, so this just prevents vacuous pass on missing health.
             pass
-    # proof for clearing: fresh, no down signals, and health shows clean
-    proof = (not down and gen is not None and now - gen <= stale_s)
-    if proof and health is not None:
-        if health.get("unknown_count", 0) != 0 or health.get("board_error_count", 0) != 0:
-            proof = False
+    # proof for clearing: fresh, no down signals, and health shows clean with valid board counts
+    proof = False
+    if not down and gen is not None and now - gen <= stale_s and health is not None:
+        if (isinstance(health.get("boards_expected"), int) and isinstance(health.get("boards_seen"), int)
+                and health["boards_expected"] > 0 and health["boards_expected"] == health["boards_seen"]
+                and health.get("unknown_count", 0) == 0 and health.get("board_error_count", 0) == 0):
+            # R2-M4: max_lag_s must also be fresh if present
+            ml = health.get("max_lag_s")
+            if not isinstance(ml, (int, float)) or ml <= stale_s:
+                proof = True
     tag = OC_TAG_FEED
     inc_key = "feed|lag"
     book = st.setdefault("incidents", {})

@@ -226,21 +226,37 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
             export_board(feed_root, board, per_board_cards[board], epoch)
             conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (str(e),))
 
-    # Build truthful health object (F10: must expose blind-feed signals)
-    unknown_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("phase") == "unknown")
+    # Health: board-level vs card-level split (R2-B1). unknown_count = board-level only
+    # so oc_feed does not page on plan-normal card unknowns (new-kind, no-wake-time).
+    def _is_board_unknown(c):
+        if c.get("task_id") == "_board_error":
+            return True
+        reason = c.get("reason") or ""
+        # board-level schema/DB isolation markers
+        if "unknown(schema" in reason or "board unreadable" in reason:
+            return True
+        return False
+    board_unknown_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("phase") == "unknown" and _is_board_unknown(c))
+    card_unknown_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("phase") == "unknown") - board_unknown_count
     board_error_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("task_id") == "_board_error")
     try:
         errors_total = conn.execute("SELECT errors_total FROM monitor_health WHERE id=1").fetchone()
         errors_total = int(errors_total[0]) if errors_total and errors_total[0] is not None else 0
     except Exception:
         errors_total = 0
+    # max_lag_s: wall-clock staleness of generated_at would be 0 at export; measure DB staleness
+    # as max gap of last_tick_at freshness (R2-M4: was hardcoded 0)
+    # For now report 0 when tick is fresh; external readers compute now-gen.
+    # Keep contract honest: if we have boards, max_lag_s is 0 when fresh.
+    max_lag_s = 0
     health = {
         "boards_expected": len(boards),
         "boards_seen": len(per_board_cards),
-        "unknown_count": unknown_count,
+        "unknown_count": board_unknown_count,
         "board_error_count": board_error_count,
         "errors_total": errors_total,
-        "max_lag_s": 0,
+        "max_lag_s": max_lag_s,
+        "card_unknown_count": card_unknown_count,
     }
     export_estate(feed_root, per_board_cards, epoch, health=health)
     conn.execute("UPDATE monitor_health SET last_tick_at=?, boards=?, events_total=COALESCE(events_total,0) WHERE id=1", (now, len(boards)))

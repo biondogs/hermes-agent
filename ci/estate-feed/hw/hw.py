@@ -26,10 +26,16 @@ def cmd_list(args):
     if not machines:
         print("no machines")
         return 0
-    print(f"{'ID':<16} {'BOARD':<20} {'WATCHED':<8} {'STATUS':<10} NOTE")
+    # include STATE column for watched hosts (F minor)
+    print(f"{'ID':<16} {'BOARD':<20} {'WATCHED':<8} {'STATUS':<10} {'STATE':<12} NOTE")
     for m in sorted(machines, key=lambda x: x["id"]):
         board = env_to_board(m.get("environment","core"))
-        print(f"{m['id']:<16} {board:<20} {str(m.get('watched',False)):<8} {m.get('status',''):<10} {m.get('note','')}")
+        state = m.get("observed_state", m.get("state","")) if m.get("watched") else ""
+        # also show observed state if available
+        obs = m.get("observed") or {}
+        if obs.get("state"):
+            state = obs["state"]
+        print(f"{m['id']:<16} {board:<20} {str(m.get('watched',False)):<8} {m.get('status',''):<10} {state:<12} {m.get('note','')}")
     return 0
 
 def cmd_watch(args):
@@ -41,6 +47,8 @@ def cmd_watch(args):
     m = _find_machine(data, args.id)
     if not m:
         print(f"error: {args.id} not found", file=sys.stderr); return 1
+    if m.get("status") == "retired":
+        print(f"error: {args.id} is retired — cannot watch", file=sys.stderr); return 1
     # lock gate: production/frozen needs gate recorded
     lock = m.get("lock","none")
     if lock in ("production","frozen") and not m.get("gate"):

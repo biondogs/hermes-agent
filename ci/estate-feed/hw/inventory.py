@@ -70,12 +70,14 @@ def load_inventory(root: Path | None = None) -> dict:
     hw_path, _ = inventory_paths(root)
     if not hw_path.exists():
         return {"schema": "inv-v0", "machines": []}
-    import yaml  # type: ignore
+    # Try pyyaml first
     try:
-        data = yaml.safe_load(hw_path.read_text()) or {}
+        import yaml  # type: ignore
     except ImportError:
-        # minimal fallback for tests
-        data = _mini_yaml_load(hw_path.read_text())
+        raise RuntimeError(
+            f"pyyaml required to read {hw_path} — install pyyaml or set inventory via hw CLI"
+        )
+    data = yaml.safe_load(hw_path.read_text()) or {}
     if not isinstance(data, dict):
         return {"schema": "inv-v0", "machines": []}
     return data
@@ -108,21 +110,18 @@ def append_change(action: str, mid: str, words: str | None, where: str | None, r
         f.write(json.dumps(entry) + "\n")
 
 def watched_targets(data: dict) -> list[dict]:
-    """Only watched:true + verified election entries."""
+    """Only watched:true + verified election + active status entries."""
     out = []
     for m in data.get("machines", []):
         if not m.get("watched"):
+            continue
+        if m.get("status") == "retired":
             continue
         el = m.get("election") or {}
         if not el.get("where") or not el.get("words"):
             continue
         out.append(m)
     return out
-
-def _mini_yaml_load(text: str) -> dict:
-    # very small: only handles schema + machines list at top level for tests
-    # fallback returns empty; real path uses pyyaml
-    return {"schema": "inv-v0", "machines": []}
 
 def _mini_yaml_dump(data: dict) -> str:
     lines = [f"schema: {data.get('schema','inv-v0')}"]
@@ -136,9 +135,16 @@ def _mini_yaml_dump(data: dict) -> str:
         lines.append(f"    watched: {str(bool(m.get('watched'))).lower()}")
         cred = m.get("credential")
         lines.append(f"    credential: {cred if cred else 'null'}")
+        if m.get("gate"):
+            lines.append(f"    gate: {m.get('gate')}")
         el = m.get("election") or {}
         lines.append("    election:")
         for ek in ("choice","by","at","words","where"):
             ev = el.get(ek)
             lines.append(f"      {ek}: {ev if ev is not None else 'null'}")
+        obs = m.get("observed") or {}
+        if obs:
+            lines.append("    observed:")
+            for ok_, ov in obs.items():
+                lines.append(f"      {ok_}: {ov}")
     return "\n".join(lines) + "\n"

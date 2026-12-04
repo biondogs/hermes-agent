@@ -5,8 +5,8 @@ import json
 
 def verify_election(where: str, words: str, chat_history_path: Path | None = None) -> bool:
     """Verify that `where` (chat:message) exists in seat's history and contains words.
-    For unit tests, if chat_history_path is None or missing, verification is skipped
-    only when explicitly allowed by caller. hwpulse always passes a real path.
+    Fail CLOSED when chat_history_path is None or missing.
+    When file is JSON, also checks message is OPERATOR-origin.
     Returns True if verified, False otherwise.
     """
     if not where or not words:
@@ -14,13 +14,36 @@ def verify_election(where: str, words: str, chat_history_path: Path | None = Non
     if ":" not in where:
         return False
     if chat_history_path is None:
-        # In hw CLI context, we validate format only; hwpulse does full check
-        return True
+        return False
     if not chat_history_path.exists():
         return False
     try:
         text = chat_history_path.read_text()
-        # where format: chat_id:message_id — check that both appear
+        # Try JSON structured check first (operator-origin)
+        try:
+            data = json.loads(text)
+            msgs = data if isinstance(data, list) else data.get("messages", data.get("history", [data]))
+            if isinstance(msgs, list):
+                chat_id, msg_id = where.split(":", 1)
+                for m in msgs:
+                    if not isinstance(m, dict):
+                        continue
+                    mid = str(m.get("message_id", m.get("id", "")))
+                    cid = str(m.get("chat_id", m.get("chat", "")))
+                    if cid != chat_id or mid != msg_id:
+                        # also try single 'where' field
+                        if str(m.get("where", "")) != where:
+                            continue
+                    role = str(m.get("role", m.get("from", m.get("author", "")))).lower()
+                    if role not in ("operator", "user"):
+                        continue
+                    body = str(m.get("text", m.get("body", m.get("content", ""))))
+                    if words in body:
+                        return True
+                return False
+        except (json.JSONDecodeError, AttributeError):
+            pass
+        # Fallback: plain text — substring check
         chat_id, msg_id = where.split(":", 1)
         if chat_id not in text or msg_id not in text:
             return False

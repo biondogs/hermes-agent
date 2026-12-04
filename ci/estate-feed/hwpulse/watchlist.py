@@ -36,10 +36,10 @@ class Watchlist:
             if lock in ("production","frozen") and not m.get("gate"):
                 unverified.append(m["id"])
                 continue
-            if self.chat_history_path is not None:
-                if not verify_election(where, words, self.chat_history_path):
-                    unverified.append(m["id"])
-                    continue
+            # election verification — fail CLOSED (no bypass when chat_history_path is None)
+            if not verify_election(where, words, self.chat_history_path):
+                unverified.append(m["id"])
+                continue
             verified.append(m)
         self._targets = verified
         self._unverified = unverified

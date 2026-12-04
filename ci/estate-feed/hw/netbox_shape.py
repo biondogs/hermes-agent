@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv, io, json
 from pathlib import Path
 
-CSV_FIELDS = ["name","kind","environment","address","access","lock","status","watched","election_choice","election_by","election_at","election_words","election_where","note","credential"]
+CSV_FIELDS = ["name","kind","environment","address","access","lock","status","watched","election_choice","election_by","election_at","election_words","election_where","note","credential","gate","observed"]
 
 def to_csv(data: dict) -> str:
     out = io.StringIO()
@@ -11,6 +11,8 @@ def to_csv(data: dict) -> str:
     w.writeheader()
     for m in data.get("machines", []):
         el = m.get("election") or {}
+        obs = m.get("observed")
+        obs_s = json.dumps(obs) if obs else ""
         w.writerow({
             "name": m.get("id",""),
             "kind": m.get("kind",""),
@@ -27,6 +29,8 @@ def to_csv(data: dict) -> str:
             "election_where": el.get("where") or "",
             "note": m.get("note") or "",
             "credential": m.get("credential") or "",
+            "gate": m.get("gate") or "",
+            "observed": obs_s,
         })
     return out.getvalue()
 
@@ -34,6 +38,11 @@ def from_csv(text: str) -> dict:
     r = csv.DictReader(io.StringIO(text))
     machines = []
     for row in r:
+        obs_raw = row.get("observed") or ""
+        try:
+            obs = json.loads(obs_raw) if obs_raw else {}
+        except Exception:
+            obs = {}
         m = {
             "id": row["name"],
             "kind": row["kind"] or "server",
@@ -52,7 +61,9 @@ def from_csv(text: str) -> dict:
             },
             "note": row["note"] or "",
             "credential": row["credential"] or None,
-            "observed": {},
+            "observed": obs,
         }
+        if row.get("gate"):
+            m["gate"] = row["gate"]
         machines.append(m)
     return {"schema": "inv-v0", "machines": machines}

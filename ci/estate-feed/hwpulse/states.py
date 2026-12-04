@@ -30,7 +30,9 @@ HEALTH_FAIL_PULLS = 3
 
 def classify_host(pulls: list[dict], thresholds: dict | None = None) -> tuple[str, list[str]]:
     """Given recent pulls (newest last), return (state, reasons).
-    Each pull: {ok: bool, ssh_ok: bool, ping_ok: bool, metrics: dict}
+    Each pull: {ok: bool, ssh_ok: bool, ping_ok: bool, metrics: dict, second_source_ok: bool}
+    DOWN requires fails >= DOWN_MIN AND second_source_ok == True on the last pull.
+    Otherwise fails >= quiet_pulls -> QUIET.
     """
     th = thresholds or {}
     if not pulls:
@@ -46,14 +48,11 @@ def classify_host(pulls: list[dict], thresholds: dict | None = None) -> tuple[st
         else:
             break
     qp = th.get("quiet_pulls", QUIET_PULLS)
+    dp = th.get("down_pulls", DOWN_MIN)
     if fails >= qp:
-        # check second source for down
-        if len(pulls) >= th.get("down_pulls", DOWN_MIN):
-            # need 10 consecutive fails to consider down + second source
-            if fails >= th.get("down_pulls", DOWN_MIN):
-                second = last.get("second_source_ok", False)
-                if not second:
-                    return DOWN, ["quiet 10m, second source confirms"]
+        # DOWN requires both: enough consecutive fails AND independent second source confirms
+        if fails >= dp and last.get("second_source_ok") is True:
+            return DOWN, ["quiet 10m, second source confirms"]
         return QUIET, [f"missed {fails} pulls"]
     if not last.get("ok"):
         if last.get("ping_ok") and not last.get("ssh_ok"):
@@ -62,9 +61,9 @@ def classify_host(pulls: list[dict], thresholds: dict | None = None) -> tuple[st
     # ok pull: check degradation
     reasons = []
     m = last.get("metrics") or {}
-    dp = m.get("disk_used_pct", 0)
-    if dp >= th.get("disk_item", DISK_ITEM_PCT):
-        reasons.append(f"disk {dp}%")
+    disk = m.get("disk_used_pct", 0)
+    if disk >= th.get("disk_item", DISK_ITEM_PCT):
+        reasons.append(f"disk {disk}%")
     mem_avail = m.get("mem_avail_pct", 100)
     if mem_avail < th.get("mem_avail", MEM_AVAIL_PCT):
         reasons.append(f"mem avail {mem_avail}%")

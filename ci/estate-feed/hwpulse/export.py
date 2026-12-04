@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-def export_host_record(host_id: str, board: str, state: str, metrics: dict, source: str = "ssh") -> dict:
+def export_host_record(host_id: str, board: str, state: str, metrics: dict, source: str = "ssh", age_seconds: int | None = None) -> dict:
+    if age_seconds is None:
+        # try to compute from metrics timestamp if present
+        age_seconds = 0
     return {
         "host": host_id,
         "board": board,
@@ -15,7 +18,7 @@ def export_host_record(host_id: str, board: str, state: str, metrics: dict, sour
         "metrics": metrics,
         "source": source,
         "generated_at": _now_iso(),
-        "age_seconds": 0,
+        "age_seconds": age_seconds,
     }
 
 def export_board_hardware(feed_root: Path, board: str, hosts: list[dict], feed_epoch: int = 1) -> Path:

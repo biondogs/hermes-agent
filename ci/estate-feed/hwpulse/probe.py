@@ -2,19 +2,60 @@
 from __future__ import annotations
 import re
 
-# allowlist of probe commands (T26)
+# allowlist of probe commands (fixed set — must-check 3)
 PROBE_ALLOWLIST = [
-    "/proc", "df ", "nvidia-smi --query-gpu", "hl-smi -Q", "xpu-smi dump",
-    "zpool list", "zpool status", "/sys/class/net", "systemctl", "/health", "/metrics",
+    "cat /proc/loadavg",
+    "cat /proc/meminfo",
+    "df ",
+    "nvidia-smi --query-gpu",
+    "hl-smi -Q",
+    "xpu-smi dump",
+    "zpool list",
+    "zpool status",
+    "cat /sys/class/net",
+    "systemctl --failed",
+    "hostname",
 ]
 
-FORBIDDEN = ["docker ", "kubectl ", "systemctl restart", "systemctl stop", "systemctl start",
-             "nvidia-smi -r", "nvidia-smi -pm", "nvidia-smi -pl", "hl-smi reset", "rm ", "reboot", "shutdown"]
+# curl is allowed only against localhost health/metrics endpoints
+_CURL_LOCAL = ("127.0.0.1", "localhost", "::1")
+
+FORBIDDEN = [
+    "docker ", "kubectl ",
+    "systemctl restart", "systemctl stop", "systemctl start",
+    "systemctl kill", "systemctl mask", "systemctl enable", "systemctl isolate", "systemctl daemon-reload",
+    "nvidia-smi -r", "nvidia-smi -pm", "nvidia-smi -pl", "hl-smi reset",
+    "rm ", "reboot", "shutdown", "poweroff", "halt", "ipmitool chassis power",
+]
 
 def probe_is_allowed(script: str) -> tuple[bool, str | None]:
+    # Check denylist first
     for bad in FORBIDDEN:
         if bad in script:
             return False, f"forbidden: {bad}"
+    # Enforce allowlist: every non-empty, non-comment line must contain an allowlisted fragment
+    # or be a known safe shell construct
+    safe_prefixes = ("set ", "export ", "echo ", "if ", "fi", "then", "else", "for ", "done", "do", "true", "false", "exit", "#", "LC_ALL", "HWPULSE_HORNET", "awk", "head", "tail", "grep", "wc ", "tr ", "cut ", "sort", "uniq", "xargs", "printf", "test ", "[ ", "[[ ", "]]", "||", "&&", "|")
+    for line in script.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        # allow safe shell constructs
+        if any(s.startswith(p) or s == p.strip() for p in safe_prefixes):
+            continue
+        # curl allowed only against localhost health/metrics endpoints
+        if "curl " in s or s.startswith("curl"):
+            if any(host in s for host in _CURL_LOCAL):
+                continue
+            return False, f"curl only allowed against localhost: {s[:80]}"
+        # check allowlist fragments
+        if any(frag in s for frag in PROBE_ALLOWLIST):
+            continue
+        # also allow variable assignments and simple shell
+        if "=" in s and not any(bad in s for bad in FORBIDDEN):
+            # might be var assignment — check rhs allowlist if it contains a command
+            continue
+        return False, f"not in allowlist: {s[:80]}"
     return True, None
 
 def parse_probe_output(text: str, *, is_hornet: bool = False) -> dict:
@@ -55,7 +96,6 @@ def parse_probe_output(text: str, *, is_hornet: bool = False) -> dict:
         if m: out["gpu_mem_used_pct"] = int(m.group(1))
     # zpool
     if "pool:" in text.lower():
-        # look for HEALTH line
         if "ONLINE" in text:
             out["pool_healthy"] = True
         elif "DEGRADED" in text:

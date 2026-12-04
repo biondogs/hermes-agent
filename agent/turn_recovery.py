@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
-from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
@@ -409,20 +408,59 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
-    """The one-shot credential refresh on a 401 (``credential_auth_recovery.refresh_after_401``), with its
-    status lines and the nous/anthropic diagnostics shown to the user. True: retry the call."""
-    outcome = refresh_after_401(agent, api_error, _retry, status_code)
-    for kind, text in outcome.notes:
-        _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
-    return outcome.refreshed
+    """Per-provider one-shot credential refresh on 401 (codex/xai, vertex, nous, a profile's
+    ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403, printing diagnostics when the
+    nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
+    from agent.conversation_loop import _credential_refresh_profile
 
-
-_AUTH_REFRESH_NOTES = {
-    "status": lambda agent, api_error, text: agent._buffer_vprint(text),
-    "print": lambda agent, api_error, text: _plines(agent, text),
-    "nous_401": lambda agent, api_error, text: _print_nous_401_diagnostics(agent, api_error),
-    "anthropic_401": lambda agent, api_error, text: _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key),
-}
+    if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
+        return False
+    if (
+        agent.api_mode == "codex_responses"
+        and agent.provider in {"openai-codex", "xai-oauth"}
+        and not _retry.codex_auth_retry_attempted
+    ):
+        _retry.codex_auth_retry_attempted = True
+        if agent._try_refresh_codex_client_credentials(force=True):
+            _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
+            agent._buffer_vprint(f"🔐 {_label} auth refreshed after {status_code}. Retrying request...")
+            return True
+    if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not _retry.vertex_auth_retry_attempted:
+        _retry.vertex_auth_retry_attempted = True
+        if agent._try_refresh_vertex_client_credentials():
+            agent._buffer_vprint("🔐 Vertex AI token refreshed after 401. Retrying request...")
+            return True
+    if (
+        agent.api_mode in ("chat_completions", "anthropic_messages")
+        and agent.provider == "nous"
+        and not _retry.nous_auth_retry_attempted
+    ):
+        _retry.nous_auth_retry_attempted = True
+        from agent.credential_auth_recovery import nous_pool_refreshed_this_turn
+        # The pool already spent this episode's one forced refresh (and its backoff retries):
+        # a second force here would redeem the rotating grant again for a server-side 401.
+        if not nous_pool_refreshed_this_turn(agent) and agent._try_refresh_nous_client_credentials(force=True):
+            agent._buffer_vprint("🔐 Nous agent key refreshed after 401. Retrying request...")
+            return True
+        _print_nous_401_diagnostics(agent, api_error)
+    if not _retry.provider_auth_refresh_attempted and (profile := _credential_refresh_profile(agent)) is not None:
+        _retry.provider_auth_refresh_attempted = True
+        if agent._try_refresh_provider_runtime_credentials(reason="unauthorized"):
+            from agent.provider_route_hooks import ask_on_error_path
+            agent._buffer_vprint("🔐 " + (ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
+                f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")))
+            return True
+    if (
+        agent.api_mode == "anthropic_messages"
+        and hasattr(agent, '_anthropic_api_key')
+        and not _retry.anthropic_auth_retry_attempted
+    ):
+        _retry.anthropic_auth_retry_attempted = True
+        if agent._try_refresh_anthropic_client_credentials():
+            _plines(agent, "🔐 Anthropic credentials refreshed after 401. Retrying request...")
+            return True
+        _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key)
+    return False
 
 
 def _recover_format_errors(
@@ -702,6 +740,33 @@ def recover_after_classification(
     # warmed its caps cache before the route flipped keeps sending it. One-shot: never send a
     # disable again on this route (the wire builder omits it → route default), queue a catalog
     # refresh so the guard is right next time (no-op for providers without a catalog), retry.
+    # Generic reasoning-effort step-down: when a provider rejects a specific effort value (e.g. qwen4 400
+    # "unsupported reasoning_effort value: 'medium', expected one of ('xhigh','high','low','off')"),
+    # retry at the next lower level (parsing expected-one-of when present), remember per route.
+    # No operator warning on successful step-down; warn only if every level is rejected.
+    from agent.reasoning_effort_stepdown import is_reasoning_effort_value_rejection, stepdown_target, remember_stepdown
+    if is_reasoning_effort_value_rejection(str(api_error)):
+        sent = getattr(agent, "_wire_reasoning_config", None)
+        cur = str((sent or {}).get("effort") or "").strip().lower() if isinstance(sent, dict) else ""
+        if cur and cur not in (None, "", "none"):
+            target = stepdown_target(cur, str(api_error))
+            if target is not None:
+                if target.lower() in ("none", "off"):
+                    # Final fallback: let existing reasoning_mandatory path strip reasoning (with warning only if all failed)
+                    # For step-down we strip quietly via the existing flag
+                    agent._reasoning_effort_rejected = True
+                    logger.info("%sReasoning-effort step-down: %r rejected, stripping reasoning (route default) for %s: %s", agent.log_prefix, cur, agent.model, api_error)
+                    return True, recovered_with_pool
+                else:
+                    # Mutate agent reasoning config for retry; remember for this route
+                    try:
+                        agent._reasoning_config = {**(agent._reasoning_config or {}), "effort": target, "enabled": True}
+                    except Exception:
+                        agent._reasoning_config = {"enabled": True, "effort": target}
+                    remember_stepdown(agent.provider, getattr(agent, "base_url", None), agent.model, target)
+                    logger.info("%sReasoning-effort step-down: %r rejected, retrying at %r for %s: %s", agent.log_prefix, cur, target, agent.model, api_error)
+                    return True, recovered_with_pool
+            # Exhausted (no lower level): fall through to existing handling which will warn once
     if (
         classified.reason == FailoverReason.reasoning_mandatory
         and _retry.reasoning_mandatory_retry_visit != route_visit(agent)
@@ -767,7 +832,8 @@ def recover_after_classification(
             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
             return True, recovered_with_pool
 
-    if key_was_judged(classified) and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
+    # A 401 relaying a connect failure is classified timeout: the key was never judged (#154682).
+    if classified.reason is not FailoverReason.timeout and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
         return True, recovered_with_pool
 
     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
@@ -1751,9 +1817,9 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
     _genuine = False
     try:
         from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_turn_rate_limit)
+            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_nous_rate_limit)
         _err_resp = getattr(api_error, "response", None)
-        _err_hdrs = getattr(_err_resp, "headers", None)
+        _err_hdrs = getattr(_err_resp, "headers", None) if _err_resp else None
         from hermes_cli.anon_auth import is_anonymous_agent
         anonymous = is_anonymous_agent(agent)
         _classified_ctx = getattr(classified, "error_context", None) or {}
@@ -1764,7 +1830,7 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
             or is_genuine_nous_rate_limit(headers=_err_hdrs, last_known_state=agent._rate_limit_state))
         if _genuine:
             _merged = {**(error_context if isinstance(error_context, dict) else {}), **_classified_ctx}
-            record_turn_rate_limit(agent, _err_hdrs, _merged, classified, anonymous)
+            record_nous_rate_limit(headers=_err_hdrs, error_context=_merged, anonymous=anonymous)
         else:
             logger.info(
                 "Nous 429 looks like upstream capacity "

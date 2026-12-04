@@ -40,8 +40,17 @@ from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
+from agent.reasoning_effort_stepdown import (
+    is_reasoning_effort_value_rejection,
+    parse_allowed_efforts,
+    remember_stepdown,
+    rewrite_kwargs_effort,
+    requested_effort_from_kwargs,
+    stepdown_target,
+    lookup_stepdown,
+)
 from agent.auxiliary_profile_gates import (
-    PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
+    PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens,
 )
 from agent.auxiliary_structured_output import _route_key, _without_structured_output_format, remember_structured_output_rejection
 from agent.codex_headers import (
@@ -131,7 +140,7 @@ def aux_probe_mode():
 from agent.credential_pool import load_pool
 from agent.credential_pool_model_cooldowns import pool_failure_reason
 from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
-from agent.custom_entry_pool import custom_runtime_name, entry_scoped_pool, pool_for_aux_provider
+from agent.custom_entry_pool import entry_scoped_pool, pool_for_aux_provider
 from agent.message_metadata import data_use_requirement
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from hermes_cli.config import get_hermes_home
@@ -3487,12 +3496,12 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
 
     def _rotate(fallback_status: int) -> bool:
         from agent.agent_runtime_helpers import extract_api_error_context  # heavy: not on the aux import path
+        # The provider's own error context (reset, Claude plan window), as the main loop extracts it.
         next_entry = pool.mark_exhausted_and_rotate(
             status_code=fallback_status if status_code is None else status_code,
-            # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
-            error_context={**extract_api_error_context(exc), "message": str(exc), "status_code": status_code},
+            error_context=extract_api_error_context(exc), api_key_hint=failed_api_key or None,
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
-            api_key_hint=failed_api_key or None, model=verdict.model or None,
+            model=verdict.model or None,
         )
         if next_entry is None:
             return False
@@ -3604,8 +3613,18 @@ def _refresh_nous_credentials() -> bool:
 
 
 def _refresh_anthropic_credentials(failed_api_key: str = "") -> bool:
-    from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key
-    return refresh_anthropic_token_for_failed_key(failed_api_key) is not None
+    from agent.anthropic_credentials import read_claude_code_credentials, _refresh_oauth_token
+    token = failed_api_key
+    if not token:
+        return False
+    pool = load_pool("anthropic")
+    if pool.entry_id_for_api_key(token):
+        return pool.try_refresh_matching(api_key_hint=token) is not None
+    creds = read_claude_code_credentials()
+    # Never spend an ambient login's refresh rotation for another request's key.
+    if isinstance(creds, dict) and creds.get("accessToken") == token and creds.get("refreshToken"):
+        return bool(_refresh_oauth_token(creds))
+    return False
 
 
 def _refresh_xai_oauth_credentials() -> bool:
@@ -3801,7 +3820,7 @@ def _fallback_request_kwargs(
 def _plan_fallback_candidate(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str],
     effective_timeout: float, apply_fast_lane: bool, **request,
-) -> tuple[_FallbackDestination, dict[str, Any], Callable[[str, Any, Optional[str]], tuple[_FallbackDestination, dict[str, Any]]]]:
+) -> tuple[_FallbackDestination, dict[str, Any], Callable[[str, Any, Optional[str]], dict[str, Any]]]:
     """Resolve the destination + first-attempt kwargs for a fallback candidate.
 
     Returns ``(destination, kwargs, rebuild)`` where ``rebuild(provider, client, model)`` produces
@@ -4820,7 +4839,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     # wrap_base: base for the Anthropic-wrap decision. anthropic_messages must keep the raw
     # /anthropic base while the plain OpenAI client uses the /v1-rewritten custom_base (never
     # /anthropic/chat/completions). Empty means "use custom_base".
-    custom_base = custom_key = wrap_base = route_name = ""
+    custom_base = custom_key = wrap_base = ""
     if req.explicit_base_url:
         custom_base = _to_openai_base_url(req.explicit_base_url).strip()
         # Ollama/vLLM/llama.cpp serve the OpenAI surface under /v1; a bare host posts to the
@@ -4848,13 +4867,14 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
             logger.warning("resolve_provider_client: explicit custom endpoint requested but base_url is empty")
             return None, None
     elif main_runtime:
-        # Reuse main_runtime's concrete base_url + api_key (and its name, which binds its entry's headers) for a
-        # named custom provider: re-resolving from bare "custom" loses the name and lands on the wrong provider (#45472).
+        # Reuse main_runtime's concrete base_url + api_key for a named custom provider;
+        # re-resolving from bare "custom" loses the name and lands on the wrong provider.
+        # Re-resolution loses the provider name and falls back to OpenRouter or a wrong API-key provider —
+        # the main agent already solved this, we just need to reuse its answer. (#45472)
         _main_base = str(main_runtime.get("base_url") or "").strip().rstrip("/")
         _main_key = _normalize_api_key(main_runtime.get("api_key"))
         if _main_base and _main_key:
             custom_base, custom_key = _main_base, _main_key
-            route_name = custom_runtime_name(main_runtime.get("provider"), main_runtime.get("requested_provider"), _main_base)
     if custom_base and custom_key:
         if _is_actual_auxiliary_route(req, custom_base):
             from hermes_cli.auth import normalize_actual_base_url
@@ -4866,7 +4886,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
         _custom_headers = {**(_endpoint_default_headers(custom_base, provider, is_vision=req.is_vision) or {}),
-                           **get_custom_provider_extra_headers(custom_base, provider_name=route_name)}
+                           **get_custom_provider_extra_headers(custom_base)}
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
@@ -4961,7 +4981,7 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         try:
             from agent.anthropic_adapter import build_anthropic_client
             from agent.anthropic_credentials import anthropic_route_is_oauth
-            real_client = build_anthropic_client(custom_key, custom_base, requested_provider=provider)
+            real_client = build_anthropic_client(custom_key, custom_base)
             if entry_headers:
                 # Same entry headers as the two OpenAI-wire arms; ``with_options`` merges onto the
                 # beta/credential-Omit headers the builder installed (#109595).
@@ -5976,12 +5996,12 @@ def _resolve_task_provider_model(
         if not api_key:
             api_key = cfg_api_key
     if base_url:
-        kept = provider if (provider and _preserve_provider_with_base_url(provider)) else "custom"
+        kept = provider if _preserve_provider_with_base_url(provider) else "custom"
         return kept, resolved_model, base_url, api_key, resolved_api_mode
     if provider:
         return provider, resolved_model, base_url, api_key, resolved_api_mode
     if cfg_base_url and cfg_api_key:
-        kept = cfg_provider if (cfg_provider and cfg_provider.strip().lower() in _LOCAL_SERVER_ALIASES) else "custom"
+        kept = cfg_provider if str(cfg_provider or "").strip().lower() in _LOCAL_SERVER_ALIASES else "custom"
         return kept, resolved_model, cfg_base_url, cfg_api_key, resolved_api_mode
     if cfg_base_url and cfg_provider and cfg_provider != "auto":
         # base_url without api_key: keep the provider so it can resolve credentials from env
@@ -6407,14 +6427,27 @@ def _project_provider_profile(
 
 def _merge_aux_extra_body(
     extra_body: Optional[dict], projection: _ProfileProjection, reasoning_config: Optional[dict], provider_norm: str,
-    *, caller_disabled: bool = False,
 ) -> dict[str, Any]:
     """Caller extra_body + profile body/reasoning + generic reasoning fallback + Nous tags."""
-    merged_extra = resolve_aux_extra_body_reasoning(
-        extra_body, projection_body=projection.body, projection_reasoning_extra=projection.reasoning_extra,
-        projection_top_level=projection.top_level, projection_handles_reasoning=projection.handles_reasoning,
-        reasoning_config=reasoning_config, caller_disabled=caller_disabled,
-    )
+    merged_extra = dict(extra_body or {})
+    caller_reasoning_fields = {
+        key: value for key, value in merged_extra.items()
+        if str(key).strip().lower() in PROFILE_REASONING_KEYS and str(key).strip().lower() != "reasoning"
+    }
+    caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+    if caller_disabled:
+        # The caller's thinking-off beats ``auxiliary.<task>.reasoning_effort`` (folded into
+        # ``extra_body.reasoning`` by _get_task_extra_body). Dropped BEFORE the profile merge so a
+        # profile that projects disabled reasoning onto its own wire (custom: top-level
+        # ``reasoning_effort=none``) never ships beside a task-level ``reasoning.effort`` — strict
+        # gateways 400 on the contradiction (#114020) — while a profile whose disabled shape IS
+        # ``extra_body.reasoning`` (OpenRouter) still lands it below.
+        merged_extra.pop("reasoning", None)
+    merged_extra.update(projection.body)
+    merged_extra.update(projection.reasoning_extra)
+    # Profiles supply route defaults, but an explicit vendor wire control in the task/call config
+    # is already provider-specific and must not be replaced by that default.
+    merged_extra.update(caller_reasoning_fields)
     if not projection.handles_reasoning:
         # ``reasoning_config`` is already clamped to the OpenAI-compat wire by _build_call_kwargs.
         from agent.reasoning_effort import generic_nested_reasoning
@@ -6463,8 +6496,8 @@ def _build_call_kwargs(
     fixed_temperature = _fixed_temperature_for_model(model, effective_base, provider)
     if fixed_temperature is OMIT_TEMPERATURE:
         temperature = None  # strip — let server choose
-    elif isinstance(fixed_temperature, (int, float)):
-        temperature = float(fixed_temperature)
+    elif fixed_temperature is not None:
+        temperature = fixed_temperature
     if temperature is not None:
         from agent.anthropic_adapter import _forbids_sampling_params
         if not _forbids_sampling_params(model):
@@ -6488,11 +6521,18 @@ def _build_call_kwargs(
             extra_body.pop("reasoning")
             if reasoning_config is None:
                 reasoning_config = task_reasoning
-    caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+    # Step-down cache: if this route previously rejected an effort, start at the accepted one
+    cached = lookup_stepdown(provider_norm, effective_base, model)
+    if cached and isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is not False:
+        cur = str(reasoning_config.get("effort") or "").strip().lower()
+        if cur and cur != cached:
+            from agent.reasoning_effort import EFFORT_LADDER as _LAD
+            if cur in _LAD and cached in _LAD and _LAD.index(cur) >= _LAD.index(cached):
+                reasoning_config = {**reasoning_config, "effort": cached}
     reasoning_config = clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), chat_endpoint_efforts(model, effective_base))
     projection = _project_provider_profile(provider, provider_norm, model, effective_base, reasoning_config, data_use_requirement(messages))
     kwargs.update(projection.top_level)
-    merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm, caller_disabled=caller_disabled)
+    merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm)
     if "response_format" in merged_extra:
         from agent.auxiliary_structured_output import without_unsupported_response_format
         merged_extra = without_unsupported_response_format(merged_extra, provider_norm, effective_base, model, task)
@@ -6938,7 +6978,7 @@ class _ChatStreamAccumulator:
             raise TimeoutError(f"Auxiliary streamed call timed out after {self._total_ceiling:.0f}s "
                                "total ceiling (stream still open but over budget)")
         host_deadline = self._host_deadline() if callable(self._host_deadline) else self._host_deadline
-        if isinstance(host_deadline, (int, float)) and now >= host_deadline:
+        if host_deadline is not None and now >= host_deadline:
             raise TimeoutError("Auxiliary streamed call timed out at the host compression "
                                f"deadline after {time.monotonic() - self._started:.0f}s "
                                "(the caller already stopped waiting; streaming on would only "
@@ -7412,6 +7452,35 @@ def _ladder_parameter_rungs(
     Returns a :class:`_ParameterRepair`."""
     client, task, tag = route.client, route.task, route.tag
     rungs, repairs = list(_parameter_rungs(client, max_tokens)), ()
+    # Generic reasoning-effort step-down: handles "unsupported reasoning_effort value: 'medium', expected one of (...)"
+    while not aux_errors.resend_cannot_help(first_err.verdict) and is_reasoning_effort_value_rejection(str(first_err.error)):
+        cur_effort = requested_effort_from_kwargs(kwargs)
+        if not cur_effort:
+            break
+        target = stepdown_target(cur_effort, str(first_err.error))
+        if target is None and cur_effort.lower() not in ("none", "off"):
+            break
+        if target is not None:
+            if target.lower() in ("none", "off"):
+                stripped = _without_reasoning_fields(kwargs)
+                if stripped is None:
+                    break
+                logger.info("Auxiliary %s%s: reasoning effort %r rejected; stepping down to no reasoning (route default) — %s", task or "call", tag, cur_effort, first_err.error)
+                retry_kwargs = stripped
+            else:
+                retry_kwargs = rewrite_kwargs_effort(kwargs, target)
+                if retry_kwargs is None:
+                    break
+                logger.info("Auxiliary %s%s: reasoning effort %r rejected; retrying at %r — %s", task or "call", tag, cur_effort, target, first_err.error)
+            resp, first_err = yield from _rung(_LadderStep("call", (client, retry_kwargs)), _param_rung_accepts, route)
+            if first_err is None:
+                eff_to_remember = target if target and target.lower() not in ("none", "off") else None
+                if eff_to_remember:
+                    remember_stepdown(route.resolved_provider, route.base_info or route.resolved_base_url, kwargs.get("model"), eff_to_remember)
+                return _ParameterRepair(resp, None, retry_kwargs, (*repairs, "stepdown"))
+            kwargs, repairs = retry_kwargs, (*repairs, "stepdown")
+            continue
+        break
     while rungs and not aux_errors.resend_cannot_help(first_err.verdict):
         hit = next((rung for rung in rungs
                     if rung[0](first_err.error) and rung[1](kwargs) is not None), None)

@@ -199,10 +199,14 @@ class RunnerCase(unittest.TestCase):
         self.paths.ensure()
         rc.atomic_write(self.paths.mode, json.dumps(rc.DEFAULT_MODE))
         # hermes_root default: $HERMES_KANBAN_HOME/hermes-agent must contain hermes_bootstrap.py
+        # and a stand-in hermes_cli there so the -I child (which ignores PYTHONPATH) can import it
         import os as _os
         _hr = _os.path.join(self.home, "hermes-agent")
         _os.makedirs(_hr, exist_ok=True)
         open(_os.path.join(_hr, "hermes_bootstrap.py"), "w").write("# stub\n")
+        _os.makedirs(_os.path.join(_hr, "hermes_cli"), exist_ok=True)
+        open(_os.path.join(_hr, "hermes_cli", "__init__.py"), "w").write("")
+        open(_os.path.join(_hr, "hermes_cli", "plugins.py"), "w").write(FAKE_HERMES_PLUGINS)
         self.tg = FakeTG()
         self.addCleanup(self.tg.stop)
         patch = {"HERMES_KANBAN_HOME": self.home,

@@ -75,7 +75,7 @@ class HermesSaysTest(EnvMixin, RunnerCase):
         self.mark = os.path.join(self.tmp, "ran.mark")
         self.stub = os.path.join(self.tmp, "ok.sh")
         with open(self.stub, "w") as fh:
-            fh.write("#!/bin/sh\necho ran >> %s\nexit 0\n" % self.mark)
+            fh.write("#!/bin/sh\nif [ \"$1\" = \"--print-runtime-command\" ]; then exit 1; fi\necho ran >> %s\nexit 0\n" % self.mark)
         os.chmod(self.stub, os.stat(self.stub).st_mode | stat.S_IEXEC)
         self._set_env({"STEWARD_HERMES_HOME": self.steward_home, "STEWARD_RUN_LIMIT_S": "60",
                        "STEWARD_RETRY_FIRST_S": "0", "STEWARD_HERMES_CMD": "sh " + self.stub})
@@ -130,7 +130,7 @@ class HermesSaysTest(EnvMixin, RunnerCase):
 
     def test_refuses_when_no_interpreter_is_known_for_the_command(self):
         self._set_env({"STEWARD_PREFLIGHT_PYTHON": None})       # command is `sh <stub>`
-        self.assert_refused("cannot ask Hermes")
+        self.assert_refused("cannot resolve the Hermes runtime")
 
     def test_interpreter_is_read_from_the_hermes_script(self):
         script = os.path.join(self.tmp, "hermes")

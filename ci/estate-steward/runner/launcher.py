@@ -282,21 +282,6 @@ print("PREFLIGHT " + json.dumps({"hooks": ctx.hooks, "tools": len(ctx.tools)}))
 '''
 
 
-def preflight_python(cfg, env=None):
-    """Backwards-compat: explicit path wins, else try auto resolution."""
-    raw = str(cfg.get("preflight_python") or "").strip()
-    if raw and raw != "auto":
-        return raw
-    if raw == "auto":
-        py, _ = resolve_hermes_runtime(cfg, env or os.environ)
-        if py:
-            return py
-        return None
-    first = (cfg.get("hermes_cmd") or [""])[0]
-    if os.path.basename(first).startswith("python"):
-        return first
-    return sys.executable or "python3"
-
 
 # Runs in a child interpreter under the run's own environment (HERMES_HOME = the
 # steward home, same working directory): Hermes's own plugin discovery, and what it

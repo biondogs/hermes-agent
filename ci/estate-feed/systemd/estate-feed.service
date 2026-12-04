@@ -1,0 +1,14 @@
+[Unit]
+Description=Estate feed daemon (per-board board state, no model calls)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.hermes/lib/estate-feed/feedd.py --feed-root %h/.hermes/steward/feed
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

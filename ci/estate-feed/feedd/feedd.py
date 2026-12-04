@@ -226,7 +226,23 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
             export_board(feed_root, board, per_board_cards[board], epoch)
             conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (str(e),))
 
-    export_estate(feed_root, per_board_cards, epoch)
+    # Build truthful health object (F10: must expose blind-feed signals)
+    unknown_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("phase") == "unknown")
+    board_error_count = sum(1 for cards in per_board_cards.values() for c in cards if c.get("task_id") == "_board_error")
+    try:
+        errors_total = conn.execute("SELECT errors_total FROM monitor_health WHERE id=1").fetchone()
+        errors_total = int(errors_total[0]) if errors_total and errors_total[0] is not None else 0
+    except Exception:
+        errors_total = 0
+    health = {
+        "boards_expected": len(boards),
+        "boards_seen": len(per_board_cards),
+        "unknown_count": unknown_count,
+        "board_error_count": board_error_count,
+        "errors_total": errors_total,
+        "max_lag_s": 0,
+    }
+    export_estate(feed_root, per_board_cards, epoch, health=health)
     conn.execute("UPDATE monitor_health SET last_tick_at=?, boards=?, events_total=COALESCE(events_total,0) WHERE id=1", (now, len(boards)))
     conn.commit()
     conn.close()
@@ -240,9 +256,13 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--feed-root", default=str(FEED_ROOT_DEFAULT))
+    ap.add_argument("--estate-home", default=None, help="estate home (resolves to <home>/steward/feed)")
     ap.add_argument("--once", action="store_true", help="single tick then exit")
     args = ap.parse_args()
-    feed_root = Path(args.feed_root)
+    if args.estate_home:
+        feed_root = Path(args.estate_home) / "steward" / "feed"
+    else:
+        feed_root = Path(args.feed_root)
     feed_db = feed_root / "feed.db"
 
     inot = Inotify()

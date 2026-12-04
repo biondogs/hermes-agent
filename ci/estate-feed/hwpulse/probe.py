@@ -35,7 +35,7 @@ def probe_is_allowed(script: str) -> tuple[bool, str | None]:
             return False, f"forbidden: {bad}"
     # Enforce allowlist: every non-empty, non-comment line must contain an allowlisted fragment
     # or be a known safe shell construct
-    safe_prefixes = ("set ", "export ", "echo ", "if ", "fi", "then", "else", "for ", "done", "do", "true", "false", "exit", "#", "LC_ALL", "HWPULSE_HORNET", "awk", "head", "tail", "grep", "wc ", "tr ", "cut ", "sort", "uniq", "xargs", "printf", "test ", "[ ", "[[ ", "]]", "||", "&&", "|")
+    safe_prefixes = ("set ", "export LC_ALL", "export HWPULSE", "echo ", "if ", "fi", "then", "else", "for ", "done", "do", "exit", "#", "LC_ALL", "HWPULSE_HORNET", "awk", "head", "tail", "grep", "wc ", "tr ", "cut ", "sort ", "uniq", "xargs", "printf", "test ", "[ ", "[[ ", "]]")
     for line in script.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
@@ -51,10 +51,7 @@ def probe_is_allowed(script: str) -> tuple[bool, str | None]:
         # check allowlist fragments
         if any(frag in s for frag in PROBE_ALLOWLIST):
             continue
-        # also allow variable assignments and simple shell
-        if "=" in s and not any(bad in s for bad in FORBIDDEN):
-            # might be var assignment — check rhs allowlist if it contains a command
-            continue
+        # variable assignments like 'A=1 cmd' are checked below: if rhs contains curl/wget it must still pass the curl-localhost rule
         return False, f"not in allowlist: {s[:80]}"
     return True, None
 

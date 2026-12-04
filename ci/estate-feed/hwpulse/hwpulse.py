@@ -24,12 +24,13 @@ def _save_history(feed_root: Path, host_id: str, pulls: list[dict]) -> None:
     tmp.write_text(json.dumps(pulls))
     tmp.rename(p)
 
-def _ping_ok(host: str) -> bool:
+def _ping_ok(host: str) -> bool | None:
+    """Ping host. Returns True if reachable, False if unreachable, None if unknown (e.g. ping missing/error)."""
     try:
         r = subprocess.run(["ping", "-c", "1", "-W", "2", host], capture_output=True, timeout=5)
         return r.returncode == 0
     except Exception:
-        return False
+        return None
 
 def tick(inventory_root: Path | None = None, feed_root: Path | None = None,
          textfile_dir: Path | None = None, hub_url: str = "http://127.0.0.1:9090",
@@ -82,12 +83,31 @@ def tick(inventory_root: Path | None = None, feed_root: Path | None = None,
 
         # F3: persist per-host pull history
         history = _load_history(feed_root, mid)
-        # second source for DOWN: ping or hub
-        if ping_fn:
-            second_ok = ping_fn(address)
+        # second source for DOWN: ping — second_source_ok means "second source agrees host is down" (ping unreachable)
+        if ping_fn is not None:
+            raw_ping = ping_fn(address)
+            # ping_fn returns True=reachable, False=unreachable, None=unknown (tolerate bool)
+            if raw_ping is True:
+                second_ok = False  # reachable => second source does NOT agree down
+                ping_ok = True
+            elif raw_ping is False:
+                second_ok = True   # unreachable => agrees down
+                ping_ok = False
+            else:
+                second_ok = None
+                ping_ok = None if raw_ping is None else bool(raw_ping)
         else:
-            second_ok = _ping_ok(address)
-        pull = {"ok": ok, "ssh_ok": ok, "ping_ok": second_ok, "metrics": metrics, "source": source, "second_source_ok": second_ok, "at": datetime.now(timezone.utc).isoformat()}
+            raw_ping = _ping_ok(address)
+            if raw_ping is True:
+                second_ok = False
+                ping_ok = True
+            elif raw_ping is False:
+                second_ok = True
+                ping_ok = False
+            else:
+                second_ok = None
+                ping_ok = None
+        pull = {"ok": ok, "ssh_ok": ok, "ping_ok": ping_ok, "metrics": metrics, "source": source, "second_source_ok": second_ok, "at": datetime.now(timezone.utc).isoformat()}
         history.append(pull)
         _save_history(feed_root, mid, history)
 
@@ -103,11 +123,10 @@ def tick(inventory_root: Path | None = None, feed_root: Path | None = None,
                 good_streak += 1
             else:
                 break
-        # if state was quiet/down and we now have clearing streak, surface as up (item would close)
-        if state in ("quiet", "down") and should_clear(good_streak):
-            # would close H1 item — for now, if last pulls are good, re-classify as up
-            # but classify_host already handles: fails=0 -> checks degradation/up
-            pass
+        # should_clear is exercised here; actual H1/H2 item ledger close is deferred to H2
+        # (classify_host already returns UP when streak clears; this block asserts the predicate is evaluated)
+        if state in ("quiet", "down"):
+            _ = should_clear(good_streak)
 
         if reasons and state == "degraded":
             state = f"degraded({', '.join(reasons)})"

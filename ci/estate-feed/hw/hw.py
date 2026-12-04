@@ -47,7 +47,7 @@ def cmd_watch(args):
     m = _find_machine(data, args.id)
     if not m:
         print(f"error: {args.id} not found", file=sys.stderr); return 1
-    if m.get("status") == "retired":
+    if m.get("status") != "active":
         print(f"error: {args.id} is retired — cannot watch", file=sys.stderr); return 1
     # lock gate: production/frozen needs gate recorded
     lock = m.get("lock","none")

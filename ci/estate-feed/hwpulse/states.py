@@ -31,7 +31,7 @@ HEALTH_FAIL_PULLS = 3
 def classify_host(pulls: list[dict], thresholds: dict | None = None) -> tuple[str, list[str]]:
     """Given recent pulls (newest last), return (state, reasons).
     Each pull: {ok: bool, ssh_ok: bool, ping_ok: bool, metrics: dict, second_source_ok: bool}
-    DOWN requires fails >= DOWN_MIN AND second_source_ok == True on the last pull.
+    DOWN requires fails >= DOWN_MIN AND second_source_ok == True on the last pull (True means second source AGREES host is down, i.e. ping unreachable).
     Otherwise fails >= quiet_pulls -> QUIET.
     """
     th = thresholds or {}
@@ -50,7 +50,7 @@ def classify_host(pulls: list[dict], thresholds: dict | None = None) -> tuple[st
     qp = th.get("quiet_pulls", QUIET_PULLS)
     dp = th.get("down_pulls", DOWN_MIN)
     if fails >= qp:
-        # DOWN requires both: enough consecutive fails AND independent second source agrees
+        # DOWN requires both: enough consecutive fails AND independent second source agrees host is down
         if fails >= dp and last.get("second_source_ok") is True:
             return DOWN, ["quiet 10m, second source confirms"]
         return QUIET, [f"missed {fails} pulls"]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import json
 
-def verify_election(where: str, words: str, chat_history_path: Path | None = None) -> bool:
+def verify_election(where: str, words: str, chat_history_path: Path | None = None, *, allow_plaintext: bool = False) -> bool:
     """Verify that `where` (chat:message) exists in seat's history and contains words.
     Fail CLOSED when chat_history_path is None or missing.
     When file is JSON, also checks message is OPERATOR-origin.
@@ -43,7 +43,9 @@ def verify_election(where: str, words: str, chat_history_path: Path | None = Non
                 return False
         except (json.JSONDecodeError, AttributeError):
             pass
-        # Fallback: plain text — substring check
+        # Fallback: plain text — only when explicitly allowed (test fixtures); production (JSON) path is fail-closed
+        if not allow_plaintext:
+            return False
         chat_id, msg_id = where.split(":", 1)
         if chat_id not in text or msg_id not in text:
             return False

@@ -115,7 +115,7 @@ def watched_targets(data: dict) -> list[dict]:
     for m in data.get("machines", []):
         if not m.get("watched"):
             continue
-        if m.get("status") == "retired":
+        if m.get("status") != "active":
             continue
         el = m.get("election") or {}
         if not el.get("where") or not el.get("words"):

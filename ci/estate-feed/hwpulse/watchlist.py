@@ -7,9 +7,10 @@ from hw.inventory import load_inventory, watched_targets, inventory_paths
 from hw.election import verify_election
 
 class Watchlist:
-    def __init__(self, inventory_root: Path | None = None, chat_history_path: Path | None = None):
+    def __init__(self, inventory_root: Path | None = None, chat_history_path: Path | None = None, allow_plaintext: bool = False):
         self.inventory_root = inventory_root
         self.chat_history_path = chat_history_path
+        self.allow_plaintext = allow_plaintext
         self._mtime: float | None = None
         self._targets: list[dict] = []
         self._unverified: list[str] = []
@@ -37,7 +38,7 @@ class Watchlist:
                 unverified.append(m["id"])
                 continue
             # election verification — fail CLOSED (no bypass when chat_history_path is None)
-            if not verify_election(where, words, self.chat_history_path):
+            if not verify_election(where, words, self.chat_history_path, allow_plaintext=self.allow_plaintext):
                 unverified.append(m["id"])
                 continue
             verified.append(m)

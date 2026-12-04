@@ -42,6 +42,15 @@
   },
   "defaults": {
    "blocker-cleared": 3600,
+   "clear_patterns": [
+    "\\bUNBLOCK RELAY\\b",
+    "\\bROUTE READY\\b",
+    "\\bOPERATOR RULING\\b",
+    "\\bOPERATOR GO\\b",
+    "\\bRESOLVED\\b",
+    "Work it was waiting for is DONE",
+    "New input posted on a stopped card"
+   ],
    "dead-claim": 300,
    "promotable-todo": 600,
    "ready-unclaimed": 900,

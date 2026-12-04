@@ -16,8 +16,13 @@ import time
 
 from . import common
 from .checks import Ctx, registry
+from .checks.stall_checks import queue_stall_notices, stall_sentence
 
 REPORT_AGAIN_SECONDS = 3600
+
+# ADR 0025 A3: direct mode (the fallback when the steward is down) sends only
+# these event types; hourly and job-failed never reach the phone through it.
+DIRECT_TYPES = ("alert", "new-block", "card-stall")
 
 
 def state_path(paths, name):
@@ -83,6 +88,9 @@ def describe(ev):
         return "Drift (%s): %s" % (ev.get("source"), ev.get("detail"))
     if t == "gateway-restart":
         return "The gateway restarted at %s." % ev.get("booted_at")
+    if t == "card-stall":
+        # A4's plain sentence, reused for the phone: no card ids, the butler named.
+        return stall_sentence(ev)
     if t == "watchlist":
         return "New watchlist item: %s" % ev.get("detail")
     return "Event %s." % t
@@ -246,7 +254,7 @@ def _run_locked(paths, cfg, script, only):
     direct = direct_mode(paths)
     direct_error = ""
     if fresh and direct:
-        to_phone = [e for e in fresh if e.get("type") != "hourly"]
+        to_phone = [e for e in fresh if e.get("type") in DIRECT_TYPES]
         sent, direct_error = send_direct(paths, cfg, to_phone) if to_phone else (True, "")
         if sent:
             common.append_jsonl(paths.direct_sent, [dict(e, sent_at=common.iso()) for e in fresh])
@@ -256,6 +264,12 @@ def _run_locked(paths, cfg, script, only):
                               "detail": direct_error})
     elif fresh:
         common.append_jsonl(paths.events, fresh)
+    # A4 notices: a plain sentence per card-stall event this tick wrote, queued
+    # for the sender (this is the non-AI step that runs in the collector process).
+    # Skipped when direct mode already phoned the tick: the sender must not sweep
+    # a duplicate of what the operator's phone already got.
+    notices = [] if (direct and not direct_error) else \
+        queue_stall_notices(paths, fresh, started) if fresh else []
     seen_ids.extend(e["id"] for e in fresh)
     runner["seen_ids"] = seen_ids[-5000:]
     for name in due:
@@ -266,7 +280,8 @@ def _run_locked(paths, cfg, script, only):
     common.append_jsonl(paths.check_log, log_lines)
     status = {"at": common.iso(started), "duration_s": round(time.time() - started, 2),
               "checks_run": due, "checks_not_due": [n for n in names if n not in due],
-              "checks": checks, "events_written": len(fresh), "direct_mode": direct,
+              "checks": checks, "events_written": len(fresh), "notices_queued": len(notices),
+              "direct_mode": direct,
               "direct_error": direct_error or None,
               "failing": sorted(n for n in due if checks[n]["status"] != "ok")}
     prev = common.read_json(paths.status, {}) or {}

@@ -114,29 +114,41 @@ class RunnerTest(Home):
         self.assertIn("skipped", p.stdout)
         self.assertEqual(self.status(), None)                           # nothing was written
 
-    def test_direct_mode_sends_and_does_not_queue(self):
+    def test_direct_mode_sends_only_its_three_kinds(self):
         sink = os.path.join(self.tmp, "sent.txt")
         sender = self.script("sender.py", "import sys\nopen(%r,'a').write(sys.stdin.read())\n" % sink)
         self.card("software-co", "t_000000ee", "ready", age=7200, title="feed check")
         self.env["STEWARD_SENDER_CMD"] = "%s %s" % (sys.executable, sender)
         p = self.collector("direct-mode", "on", "--reason", "the steward box is down")
         self.assertIn('"direct_mode": true', p.stdout)
+        self.collector("--only", "new-block", timeout=30)      # baseline the board cursor
         self.collector("--only", "card-idle,hourly", timeout=30)
         self.assertEqual(self.events(), [])                             # nothing queued
-        sent = common.read_jsonl(self.paths.direct_sent)
-        self.assertEqual([e["type"] for e in sent], ["card-idle", "hourly"])   # hourly not phoned
+        # ADR 0025 A3: direct mode phones only alert, new-block and card-stall.
+        # An idle card and the hourly beat never reach the phone.
+        self.assertFalse(os.path.exists(sink))
+        # a new block does phone
+        self.card("software-co", "t_000000e1", "blocked", age=60, block_kind="needs_input",
+                  title="stuck gate")
+        self.event("software-co", "t_000000e1", "blocked",
+                   payload={"reason": "need the key", "kind": "needs_input"})
+        self.collector("--only", "new-block", timeout=30)
         with open(sink) as f:
             text = f.read()
         self.assertIn("the steward is down", text)
-        self.assertIn("feed check", text)
+        self.assertIn("stuck gate", text)
         self.assertIn("software-co", text)
-        # a failing sender queues instead of losing the event
         # back to queueing: the next card's event goes to the queue, not to the phone
         self.collector("direct-mode", "off")
         self.card("software-co", "t_000000ef", "review", age=7200)
         self.collector("--only", "card-idle", timeout=30)
-        self.assertEqual([e["card"] for e in self.events()], ["t_000000ef"])
-        self.assertNotIn("direct_failed", self.events()[0])
+        # t_000000e1 (blocked, waiting on input) is idle too; what matters is that
+        # both idle events were queued and never phoned.
+        idle = [e for e in self.events() if e["type"] == "card-idle"]
+        self.assertIn("t_000000ef", [e["card"] for e in idle])
+        self.assertNotIn("direct_failed", idle[-1])
+        with open(sink) as f:
+            self.assertNotIn("feed check", f.read())
         # direct mode again, with a sender that fails: the event is queued, never lost
         del self.env["STEWARD_SENDER_CMD"]         # the config's sender is the one under test
         self.write_cfg(drift_sources=[], check_timeouts={"drift": 2}, check_every_min={},
@@ -144,11 +156,12 @@ class RunnerTest(Home):
                                                         self.script("sender-fail.py",
                                                                     "import sys\nsys.exit(1)\n")])
         runner.set_direct_mode(self.paths, True, "still down")
-        self.card("software-co", "t_000000e0", "review", age=7200)
-        self.collector("--only", "card-idle", timeout=30)
+        self.card("software-co", "t_000000e0", "blocked", age=60, block_kind="needs_input")
+        self.event("software-co", "t_000000e0", "blocked", payload={"kind": "needs_input"})
+        self.collector("--only", "new-block", timeout=30)
         queued = self.events()[-1]
         self.assertEqual((queued["card"], queued["direct_failed"]), ("t_000000e0", True))
-        self.assertEqual([e["card"] for e in self.events()], ["t_000000ef", "t_000000e0"])
+        self.assertEqual([e["card"] for e in self.events()], ["t_000000e1", "t_000000ef", "t_000000e0"])
         self.assertIn("sender exit 1", self.status()["direct_error"])
         self.assertIn("direct-mode", [l["check"] for l in common.read_jsonl(self.paths.check_log)])
 

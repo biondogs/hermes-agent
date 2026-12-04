@@ -18,7 +18,7 @@ from steward_collector.checks import Ctx  # noqa: E402
 SCHEMA = """
 create table tasks (id text primary key, title text not null, body text, assignee text,
   status text not null, created_at integer not null, started_at integer, last_heartbeat_at integer,
-  block_kind text);
+  block_kind text, completed_at integer, worker_pid integer, worker_started_at text);
 create table task_links (parent_id text not null, child_id text not null, primary key (parent_id, child_id));
 create table task_comments (id integer primary key autoincrement, task_id text not null,
   author text not null, body text not null, created_at integer not null);
@@ -57,15 +57,32 @@ class Home(unittest.TestCase):
         return con
 
     def card(self, board, tid, status, age=3600, title="a card", body="", assignee="sw-dev-a",
-             heartbeat_age=None, parents=(), block_kind=None):
+             heartbeat_age=None, parents=(), block_kind=None, started_age=None):
         con = self.con(board)
-        con.execute("insert into tasks values (?,?,?,?,?,?,?,?,?)",
-                    (tid, title, body, assignee, status, NOW - age, None,
-                     None if heartbeat_age is None else NOW - heartbeat_age, block_kind))
+        con.execute("insert into tasks values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (tid, title, body, assignee, status, NOW - age,
+                     None if started_age is None else NOW - started_age,
+                     None if heartbeat_age is None else NOW - heartbeat_age, block_kind,
+                     None, None, None))
         con.execute("insert into task_events (task_id, kind, created_at) values (?,?,?)",
                     (tid, "created", NOW - age))
         for p in parents:
             con.execute("insert into task_links values (?,?)", (p, tid))
+        con.commit()
+        con.close()
+
+    def set_done(self, board, tid, done_age=600):
+        con = self.con(board)
+        con.execute("update tasks set status='done', completed_at=? where id=?",
+                    (NOW - done_age, tid))
+        con.execute("insert into task_events (task_id, kind, created_at) values (?,?,?)",
+                    (tid, "completed", NOW - done_age))
+        con.commit()
+        con.close()
+
+    def link(self, board, parent, child):
+        con = self.con(board)
+        con.execute("insert or ignore into task_links values (?,?)", (parent, child))
         con.commit()
         con.close()
 

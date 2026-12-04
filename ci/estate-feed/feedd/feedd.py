@@ -21,16 +21,17 @@ except ImportError:
     import importlib.util, pathlib
     pkg = pathlib.Path(__file__).parent
     for mod in ("schema","classify","export","inotify","rebuild","boardcfg"):
-        spec = importlib.util.spec_from_file_location(mod, pkg / f"{mod}.py")
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        spec = importlib.util.spec_from_file_location(f"feedd.{mod}", pkg / f"{mod}.py")
+        m = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = m
+        spec.loader.exec_module(m)
         globals()[mod if mod!="boardcfg" else "boardcfg_mod"] = m
-    schema_ensure = m  # placeholder; rebind correctly
-    from schema import ensure as schema_ensure, get_epoch, bump_epoch
-    from classify import classify
-    from export import export_board, export_estate
-    from inotify import Inotify
-    from rebuild import quick_check, board_fingerprint, disk_ok
-    import boardcfg as boardcfg_mod
+    from feedd.schema import ensure as schema_ensure, get_epoch, bump_epoch
+    from feedd.classify import classify
+    from feedd.export import export_board, export_estate
+    from feedd.inotify import Inotify
+    from feedd.rebuild import quick_check, board_fingerprint, disk_ok
+    import feedd.boardcfg as boardcfg_mod
     load_boardcfg = boardcfg_mod.load
 
 DISCOVER_ROOT = Path.home() / ".hermes" / "kanban"
@@ -55,6 +56,17 @@ def discover_boards(root: Path = DISCOVER_ROOT) -> dict[str, Path]:
                 out[p.name] = db
     return out
 
+
+def probe_board_schema(board_db: Path) -> None:
+    """R2 S5 startup probe: refuse loudly if expected columns missing."""
+    expected = {"id","title","body","assignee","status","created_at","started_at","block_kind","current_run_id","last_heartbeat_at"}
+    conn = sqlite3.connect(f"file:{board_db}?mode=ro", uri=True, timeout=2)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    conn.close()
+    missing = expected - cols
+    if missing:
+        raise RuntimeError(f"board {board_db}: tasks table missing columns {sorted(missing)} — refusing to degrade silently")
+
 def read_board_state(board_db: Path) -> list[dict]:
     """Read live tasks (status not done/archived) + recent links. Returns card dicts for classify."""
     cards: list[dict] = []
@@ -62,7 +74,7 @@ def read_board_state(board_db: Path) -> list[dict]:
         conn = sqlite3.connect(f"file:{board_db}?mode=ro", uri=True, timeout=2)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT id as task_id, title, assignee, status, block_kind, current_run_id, status_since, last_heartbeat_at FROM tasks WHERE status NOT IN ('done','archived') LIMIT 10000"
+            "SELECT id as task_id, title, assignee, status, block_kind, current_run_id, last_heartbeat_at FROM tasks WHERE status NOT IN ('done','archived') LIMIT 10000"
         ).fetchall()
         for r in rows:
             d = dict(r)
@@ -108,6 +120,12 @@ def read_board_state(board_db: Path) -> list[dict]:
                     d["parents_open"] = int(open_cnt)
             except Exception:
                 pass
+            # derive status_since from latest non-heartbeat event or created_at fallback
+            if "status_since" not in d:
+                try:
+                    d["status_since"] = d.get("last_event_at") or d.get("created_at") or 0
+                except Exception:
+                    pass
             cards.append(d)
         conn.close()
     except Exception as e:
@@ -138,22 +156,31 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
 
     conn = sqlite3.connect(str(feed_db), timeout=5)
     schema_ensure(conn)
+    epoch = get_epoch(conn)
+    per_board_cards: dict[str, list[dict]] = {}
+    failed_boards: set[str] = set()
     # per-tick schema_version probe
     for board, db_path in boards.items():
         try:
             bc = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
             ver = bc.execute("PRAGMA schema_version").fetchone()[0]
             bc.close()
-            # store on monitor_health for W3
             conn.execute("UPDATE monitor_health SET schema_version=? WHERE id=1", (ver,))
         except Exception as e:
-            # per-board unknown(schema)
-            pass
-        # fingerprint check
+            per_board_cards[board] = [{"task_id": "_board_error", "board": board, "phase": "unknown", "reason": f"unknown(schema: {e})"}]
+            try:
+                export_board(feed_root, board, per_board_cards[board], epoch)
+            except Exception:
+                pass
+            try:
+                conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"schema probe failed {board}: {e}",))
+                conn.commit()
+            except Exception:
+                pass
+            failed_boards.add(board)
+            continue
         try:
             fp = board_fingerprint(db_path)
-            prev = conn.execute("SELECT db_inode FROM board_cursor WHERE board=?", (board,)).fetchone()
-            # store inode
             try:
                 ino = db_path.stat().st_ino
             except Exception:
@@ -161,14 +188,18 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
             conn.execute("INSERT OR REPLACE INTO board_cursor(board, db_path, db_inode) VALUES (?,?,?)", (board, str(db_path), ino))
         except Exception:
             pass
+        try:
+            cfg = load_boardcfg(board, str(db_path.parent if hasattr(db_path, 'parent') else "."))
+            if not cfg.valid:
+                conn.execute("UPDATE monitor_health SET last_error=? WHERE id=1", (f"config invalid {board}: {cfg.error}",))
+        except Exception:
+            pass
     conn.commit()
 
-    epoch = get_epoch(conn)
-    # poison: track consecutive failures per (board,event_id) — simplified: count in poison table
-    per_board_cards: dict[str, list[dict]] = {}
     now = time.time()
     for board, db_path in boards.items():
-        # per-board isolation
+        if board in failed_boards:
+            continue
         try:
             # check quarantine: skip poisoned event ids (feed_event primary key already handles)
             cards = read_board_state(db_path)

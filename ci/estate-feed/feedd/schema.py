@@ -112,6 +112,7 @@ BUMP_EPOCH_SQL = "UPDATE monitor_health SET feed_epoch = feed_epoch + 1 WHERE id
 
 def ensure(conn) -> None:
     conn.executescript(CREATE_SQL)
+    conn.execute("PRAGMA user_version=1")
     conn.commit()
     # Ensure feed_epoch column exists for older DBs
     cols = {r[1] for r in conn.execute("PRAGMA table_info(monitor_health)").fetchall()}
@@ -120,6 +121,11 @@ def ensure(conn) -> None:
         conn.commit()
     if "schema_version" not in cols:
         conn.execute("ALTER TABLE monitor_health ADD COLUMN schema_version INTEGER")
+        conn.commit()
+    # F6: ensure board_cursor.fingerprint column exists
+    bc_cols = {r[1] for r in conn.execute("PRAGMA table_info(board_cursor)").fetchall()}
+    if "fingerprint" not in bc_cols:
+        conn.execute("ALTER TABLE board_cursor ADD COLUMN fingerprint TEXT")
         conn.commit()
     # backfill
     row = conn.execute("SELECT feed_epoch FROM monitor_health WHERE id=1").fetchone()

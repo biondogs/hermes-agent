@@ -304,15 +304,16 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
             conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (str(e),))
 
     # Build truthful health object (F10: must expose blind-feed signals) — v2 split
+    # board-level vs card-level: only _board_error/_error are board-level (feed blindness);
+    # all other unknowns (e.g. unknown(new-kind)) are benign card-level and must not page.
     unknown_count = 0
     unknown_kind_count = 0
     for cards in per_board_cards.values():
         for c in cards:
             if c.get("phase") != "unknown":
                 continue
-            reason = c.get("reason") or ""
             tid = c.get("task_id") or ""
-            if reason.startswith("unknown(board") or tid in ("_board_error", "_error"):
+            if tid in ("_board_error", "_error"):
                 unknown_count += 1
             else:
                 unknown_kind_count += 1
@@ -322,6 +323,18 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
         errors_total = int(errors_total[0]) if errors_total and errors_total[0] is not None else 0
     except Exception:
         errors_total = 0
+    # max_lag_s: real staleness — gap since previous tick (R3-3: was hardcoded 0).
+    # 0 on first tick or when ticking on schedule; >0 only when ticks were delayed.
+    try:
+        prev = conn.execute("SELECT last_tick_at FROM monitor_health WHERE id=1").fetchone()
+        prev_ts = float(prev[0]) if prev and prev[0] is not None else None
+    except Exception:
+        prev_ts = None
+    max_lag_s = int(now - prev_ts) if prev_ts is not None and now > prev_ts else 0
+    if max_lag_s < 0:
+        max_lag_s = 0
+    if max_lag_s > 86400:
+        max_lag_s = 86400
     health = {
         "boards_expected": len(boards),
         "boards_seen": len(per_board_cards),
@@ -329,9 +342,9 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
         "unknown_kind_count": unknown_kind_count,
         "board_error_count": board_error_count,
         "errors_total": errors_total,
-        # max_lag_s: not separately measured; freshness is via generated_at vs now (stale_s) in the consumer.
-        # Any positive value would page via the pre-existing _health_max_lag legacy check, so 0 is the honest contract.
-        "max_lag_s": 0,
+        # max_lag_s: measured tick delay (now - prev last_tick_at), clamped [0,86400];
+        # consumer pages when max_lag_s > stale_s (not via legacy lag check).
+        "max_lag_s": max_lag_s,
     }
     extras = {}
     if board_configs:

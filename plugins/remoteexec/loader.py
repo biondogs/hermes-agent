@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-EXECUTOR_SHA256 = "5ed2658f52c12017b52bd60e575417a4865f31fb3d69a825e3a57f24502508cd"
+EXECUTOR_SHA256 = "175b18b6997ed5ad1bfb6e8c62efce7c110f4e36b4b02622be612450e13607d7"
 
 try:
     _EXECUTOR_PATH = Path(__file__).with_name("rexec_executor.py")
@@ -42,7 +42,7 @@ ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._
 
 def validate_charset() -> bool:
     # Shell-dangerous chars that must not appear
-    forbidden = set('" $\\`&|<>*^%!')
+    forbidden = set('"$\\`&|<>*^%!')
     bad = [c for c in LOADER if c in forbidden]
     return len(bad) == 0
 

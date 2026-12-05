@@ -14,10 +14,12 @@ stdin EOF kills all live pgrps and exits (C-13 teeth).
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 import posixpath
+import select
 import signal
 import struct
 import subprocess
@@ -28,6 +30,7 @@ from pathlib import Path
 
 VERSION = 1
 MAX_FRAME = 1 << 20  # 1 MiB per frame
+MAX_TIMEOUT_MS = 120_000
 BUILTIN_EXECUTOR_SHA256 = ""  # filled by build; empty means skip self-check in dev
 
 KIND_CTRL = 0x01
@@ -134,26 +137,36 @@ _PROTECTED_SUBSTRINGS = [
 ]
 
 
+def _resolve_for_guard(path: str) -> str:
+    """Absolutize (join cwd if relative) then realpath (resolves symlinks)."""
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)
+    return os.path.realpath(path)
+
+
 def _is_protected(path: str) -> str | None:
-    """Return matching protected pattern or None. Uses posix normalization."""
-    # Normalize: collapse //, resolve . and .., ensure posix
-    normalized = posixpath.normpath(path)
-    # posixpath.normpath strips trailing slash, restore for dir check
-    # Check prefixes (normalized)
+    """Return matching protected pattern or None. Operates on resolved absolute path."""
+    rp = _resolve_for_guard(path)
     for pat in _PROTECTED_PREFIXES:
         pat_norm = posixpath.normpath(pat)
-        # prefix match: path == pat or path starts with pat + /
-        if normalized == pat_norm or normalized.startswith(pat_norm + "/"):
+        if rp == pat_norm or rp.startswith(pat_norm.rstrip("/") + "/"):
             return pat
-        # Also check original pat as prefix of normalized (covers /etc/sudoers.d etc for sudoers)
-        if pat == "/etc/sudoers" and (normalized == "/etc/sudoers" or normalized.startswith("/etc/sudoers")):
+        if pat == "/etc/sudoers" and (rp == "/etc/sudoers" or rp.startswith("/etc/sudoers")):
             return pat
     for pat in _PROTECTED_SUBSTRINGS:
-        if pat in normalized:
-            return pat
-        if pat in path:
+        if pat in rp:
             return pat
     return None
+
+
+def _pdeathsig_preexec():
+    """Set PDEATHSIG=SIGKILL so children die if executor is SIGKILLed."""
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        # prctl(PR_SET_PDEATHSIG, SIGKILL) = 1, 9
+        libc.prctl(1, signal.SIGKILL)
+    except Exception:
+        pass
 
 
 def _handle_exec(rid: int, req: dict) -> None:
@@ -178,6 +191,10 @@ def _handle_exec(rid: int, req: dict) -> None:
             timeout_ms = int(deadline_ms)
         else:
             timeout_ms = min(int(timeout_ms), int(deadline_ms))
+    # R2-2: clamp timeout_ms<=0 to max (unbounded communicate is not allowed)
+    if timeout_ms is not None and isinstance(timeout_ms, (int, float)) and int(timeout_ms) <= 0:
+        timeout_ms = MAX_TIMEOUT_MS
+    # Also clamp any remaining None/0 to max via same logic downstream
 
     env = None
     if env_overlay:
@@ -194,6 +211,7 @@ def _handle_exec(rid: int, req: dict) -> None:
             cwd=cwd,
             env=env,
             start_new_session=True,
+            preexec_fn=_pdeathsig_preexec,
         )
     except FileNotFoundError as e:
         _write_frame(KIND_CTRL, rid, json.dumps({"exit": 127, "signal": None, "timed_out": False, "duration_ms": 0, "stdout_bytes": 0, "stderr_bytes": 0, "stdout_sha256": hashlib.sha256(b"").hexdigest(), "stderr": str(e)}).encode())
@@ -213,8 +231,115 @@ def _handle_exec(rid: int, req: dict) -> None:
         stdin_bytes = stdin_data
 
     timed_out = False
+    # R2-2: stdin-EOF watchdog inside exec wait — poll on stdin, SIGKILL live pgroups immediately
+    stdin_fd = sys.stdin.fileno()
+    _eof_fired = threading.Event()
+
+    def _watch_stdin_eof():
+        try:
+            # blocking peek: use poll to avoid consuming valid data
+            p = select.poll()
+            p.register(stdin_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+            while not _eof_fired.is_set() and proc.poll() is None:
+                ev = p.poll(100)
+                if not ev:
+                    continue
+                _, mask = ev[0]
+                if mask & (select.POLLHUP | select.POLLERR):
+                    with _lock:
+                        for pg in list(_live_pgroups):
+                            try:
+                                os.killpg(pg, signal.SIGKILL)
+                            except OSError:
+                                pass
+                    _eof_fired.set()
+                    break
+                # POLLIN without HUP means unexpected data during exec — ignore
+        except Exception:
+            pass
+
+    _watcher = threading.Thread(target=_watch_stdin_eof, daemon=True)
+    _watcher.start()
+    def _stdin_eof() -> bool:
+        return _eof_fired.is_set()
+
     try:
-        stdout_b, stderr_b = proc.communicate(input=stdin_bytes, timeout=(timeout_ms / 1000) if timeout_ms else None)
+        # If stdin_data provided we use simple communicate with periodic EOF poll
+        if stdin_bytes is not None:
+            # feed stdin then close, with EOF watchdog
+            try:
+                proc.stdin.write(stdin_bytes)
+                proc.stdin.close()
+            except Exception:
+                pass
+            stdout_b = b""
+            stderr_b = b""
+            # poll loop
+            timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
+            deadline = t0 + timeout_s
+            eof_killed = False
+            while proc.poll() is None:
+                if _stdin_eof():
+                    # immediate SIGKILL all live pgroups
+                    with _lock:
+                        for pg in list(_live_pgroups):
+                            try:
+                                os.killpg(pg, signal.SIGKILL)
+                            except OSError:
+                                pass
+                    eof_killed = True
+                    break
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(proc.args, timeout_s)
+                time.sleep(0.05)
+            if eof_killed:
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass
+                with _lock:
+                    _live_pgroups.discard(pgid)
+                sys.exit(0)
+            if _eof_fired.is_set():
+                sys.exit(0)
+            # normal completion: collect output
+            try:
+                if proc.stdout:
+                    stdout_b = proc.stdout.read() or b""
+                if proc.stderr:
+                    stderr_b = proc.stderr.read() or b""
+            except Exception:
+                pass
+        else:
+            # no stdin_data: use communicate-style wait with watchdog
+            timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
+            deadline = t0 + timeout_s
+            # we can't use blocking communicate if we need watchdog; poll instead
+            eof_killed = False
+            while proc.poll() is None:
+                if _stdin_eof():
+                    with _lock:
+                        for pg in list(_live_pgroups):
+                            try:
+                                os.killpg(pg, signal.SIGKILL)
+                            except OSError:
+                                pass
+                    eof_killed = True
+                    break
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(proc.args, timeout_s)
+                time.sleep(0.05)
+            if eof_killed:
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass
+                with _lock:
+                    _live_pgroups.discard(pgid)
+                sys.exit(0)
+            if _eof_fired.is_set():
+                sys.exit(0)
+            stdout_b, stderr_b = proc.communicate(timeout=1)
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
@@ -239,7 +364,6 @@ def _handle_exec(rid: int, req: dict) -> None:
         except Exception:
             pass
         proc.poll()
-
     with _lock:
         _live_pgroups.discard(pgid)
 
@@ -289,17 +413,20 @@ def _handle_file_put(rid: int, req: dict) -> None:
         _error(rid, "BAD_REQUEST", "size required for file_put")
         _drain_stray_file_frames(rid)
         return
-    # F4 fix: normalized protected-path check
+    # R2-1: mkdir before realpath so parents exist for symlink resolution
+    if mkdir:
+        try:
+            # use absolutized path for mkdir
+            _mkdir_target = path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+            Path(_mkdir_target).parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+    # R2-1: resolved absolute realpath guard
     prot = _is_protected(path)
     if prot:
         _error(rid, "EACCES", f"protected path: {prot}")
         _drain_stray_file_frames(rid)
         return
-    if mkdir:
-        try:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
     # Expect file chunks on KIND_FILE with same rid, then EOF
     received = bytearray()
     while True:

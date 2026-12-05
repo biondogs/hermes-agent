@@ -263,83 +263,67 @@ def _handle_exec(rid: int, req: dict) -> None:
     def _stdin_eof() -> bool:
         return _eof_fired.is_set()
 
+    # R3-2: drain pipes while polling (reader threads) to avoid 64KiB deadlock
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    def _drain_pipe(pipe, buf: list[bytes]):
+        try:
+            while True:
+                ch = pipe.read(65536)
+                if not ch:
+                    break
+                buf.append(ch)
+        except Exception:
+            pass
+
+    t_out = threading.Thread(target=_drain_pipe, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain_pipe, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    if stdin_bytes is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_bytes)
+            proc.stdin.close()
+        except Exception:
+            pass
+
+    timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
+    deadline = t0 + timeout_s
+
+    def _collect_drained() -> tuple[bytes, bytes]:
+        t_out.join(timeout=2)
+        t_err.join(timeout=2)
+        return b"".join(stdout_chunks), b"".join(stderr_chunks)
+
     try:
-        # If stdin_data provided we use simple communicate with periodic EOF poll
-        if stdin_bytes is not None:
-            # feed stdin then close, with EOF watchdog
+        eof_killed = False
+        while proc.poll() is None:
+            if _stdin_eof():
+                with _lock:
+                    for pg in list(_live_pgroups):
+                        try:
+                            os.killpg(pg, signal.SIGKILL)
+                        except OSError:
+                            pass
+                eof_killed = True
+                break
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(proc.args, timeout_s)
+            time.sleep(0.05)
+        if eof_killed:
             try:
-                proc.stdin.write(stdin_bytes)
-                proc.stdin.close()
+                proc.wait(timeout=1)
             except Exception:
                 pass
-            stdout_b = b""
-            stderr_b = b""
-            # poll loop
-            timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
-            deadline = t0 + timeout_s
-            eof_killed = False
-            while proc.poll() is None:
-                if _stdin_eof():
-                    # immediate SIGKILL all live pgroups
-                    with _lock:
-                        for pg in list(_live_pgroups):
-                            try:
-                                os.killpg(pg, signal.SIGKILL)
-                            except OSError:
-                                pass
-                    eof_killed = True
-                    break
-                if time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(proc.args, timeout_s)
-                time.sleep(0.05)
-            if eof_killed:
-                try:
-                    proc.wait(timeout=1)
-                except Exception:
-                    pass
-                with _lock:
-                    _live_pgroups.discard(pgid)
-                sys.exit(0)
-            if _eof_fired.is_set():
-                sys.exit(0)
-            # normal completion: collect output
-            try:
-                if proc.stdout:
-                    stdout_b = proc.stdout.read() or b""
-                if proc.stderr:
-                    stderr_b = proc.stderr.read() or b""
-            except Exception:
-                pass
-        else:
-            # no stdin_data: use communicate-style wait with watchdog
-            timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
-            deadline = t0 + timeout_s
-            # we can't use blocking communicate if we need watchdog; poll instead
-            eof_killed = False
-            while proc.poll() is None:
-                if _stdin_eof():
-                    with _lock:
-                        for pg in list(_live_pgroups):
-                            try:
-                                os.killpg(pg, signal.SIGKILL)
-                            except OSError:
-                                pass
-                    eof_killed = True
-                    break
-                if time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(proc.args, timeout_s)
-                time.sleep(0.05)
-            if eof_killed:
-                try:
-                    proc.wait(timeout=1)
-                except Exception:
-                    pass
-                with _lock:
-                    _live_pgroups.discard(pgid)
-                sys.exit(0)
-            if _eof_fired.is_set():
-                sys.exit(0)
-            stdout_b, stderr_b = proc.communicate(timeout=1)
+            with _lock:
+                _live_pgroups.discard(pgid)
+            sys.exit(0)
+        if _eof_fired.is_set():
+            sys.exit(0)
+        # normal completion: collect drained output
+        stdout_b, stderr_b = _collect_drained()
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
@@ -354,15 +338,7 @@ def _handle_exec(rid: int, req: dict) -> None:
             except OSError:
                 pass
             proc.wait()
-        stdout_b = b""
-        stderr_b = b""
-        try:
-            if proc.stdout:
-                stdout_b = proc.stdout.read() or b""
-            if proc.stderr:
-                stderr_b = proc.stderr.read() or b""
-        except Exception:
-            pass
+        stdout_b, stderr_b = _collect_drained()
         proc.poll()
     with _lock:
         _live_pgroups.discard(pgid)
@@ -413,20 +389,18 @@ def _handle_file_put(rid: int, req: dict) -> None:
         _error(rid, "BAD_REQUEST", "size required for file_put")
         _drain_stray_file_frames(rid)
         return
-    # R2-1: mkdir before realpath so parents exist for symlink resolution
-    if mkdir:
-        try:
-            # use absolutized path for mkdir
-            _mkdir_target = path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
-            Path(_mkdir_target).parent.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-    # R2-1: resolved absolute realpath guard
-    prot = _is_protected(path)
+    # R3-1: resolve path, guard-check RESOLVED, only then mkdir — zero side effects before authz
+    resolved = _resolve_for_guard(path)
+    prot = _is_protected(resolved)
     if prot:
         _error(rid, "EACCES", f"protected path: {prot}")
         _drain_stray_file_frames(rid)
         return
+    if mkdir:
+        try:
+            Path(resolved).parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
     # Expect file chunks on KIND_FILE with same rid, then EOF
     received = bytearray()
     while True:
@@ -451,15 +425,15 @@ def _handle_file_put(rid: int, req: dict) -> None:
     if got_hash != sha256:
         _error(rid, "BAD_REQUEST", f"sha256 mismatch: expected {sha256}, got {got_hash}")
         return
-    tmp = path + ".tmp.rexec"
+    tmp = resolved + ".tmp.rexec"
     try:
         with open(tmp, "wb") as f:
             f.write(received)
             f.flush()
             os.fsync(f.fileno())
-        os.rename(tmp, path)
+        os.rename(tmp, resolved)
         if mode:
-            os.chmod(path, int(mode))
+            os.chmod(resolved, int(mode))
     except Exception as e:
         _error(rid, "EACCES", str(e))
         return

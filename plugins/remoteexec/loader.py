@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-EXECUTOR_SHA256 = "175b18b6997ed5ad1bfb6e8c62efce7c110f4e36b4b02622be612450e13607d7"
+EXECUTOR_SHA256 = "9b13b8769de52e4444d2729c6f51d7ab607837bb9ddf211ae3f2b41a6939ca3f"
 
 try:
     _EXECUTOR_PATH = Path(__file__).with_name("rexec_executor.py")

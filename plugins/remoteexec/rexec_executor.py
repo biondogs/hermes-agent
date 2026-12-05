@@ -282,15 +282,25 @@ def _handle_exec(rid: int, req: dict) -> None:
     t_out.start()
     t_err.start()
 
-    if stdin_bytes is not None and proc.stdin is not None:
+    # R4-1: stdin feed must not block the deadline-checked poll loop — use a helper thread
+    # that swallows exceptions (same pattern as stdout/stderr drain threads).
+    timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
+    deadline = t0 + timeout_s
+
+    def _feed_stdin(pipe, data: bytes):
         try:
-            proc.stdin.write(stdin_bytes)
-            proc.stdin.close()
+            pipe.write(data)
+            try:
+                pipe.close()
+            except Exception:
+                pass
         except Exception:
             pass
 
-    timeout_s = (timeout_ms / 1000) if timeout_ms else (MAX_TIMEOUT_MS / 1000)
-    deadline = t0 + timeout_s
+    t_in = None
+    if stdin_bytes is not None and proc.stdin is not None:
+        t_in = threading.Thread(target=_feed_stdin, args=(proc.stdin, stdin_bytes), daemon=True)
+        t_in.start()
 
     def _collect_drained() -> tuple[bytes, bytes]:
         t_out.join(timeout=2)

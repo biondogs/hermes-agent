@@ -1,0 +1,101 @@
+#!/bin/bash
+# twin-test — run estate test suite inside the twin container
+# Usage: twin-test [pytest args...]
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TWIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+if [ -f "$TWIN_DIR/twin-root/.quarantined" ]; then
+  echo "ERROR: twin is quarantined — fix scrub/scan before testing" >&2
+  exit 2
+fi
+if ! docker ps --format '{{.Names}}' | grep -qx "hermes-estate-twin"; then
+  echo "Starting twin container..." >&2
+  docker compose -f "$TWIN_DIR/docker-compose.yml" up -d
+  sleep 3
+fi
+
+: "${HERMES_TEST_WORKERS:=4}"
+: "${HERMES_TWIN_SKIP_AGENT:=1}"
+
+OVERALL_RC=0
+fail() { OVERALL_RC=1; echo "twin-test: leg FAILED (rc=$1)" >&2; }
+
+if [ $# -eq 0 ]; then
+  if [ "$HERMES_TWIN_SKIP_AGENT" != "1" ]; then
+    echo "=== twin-test: hermes-agent suite (HERMES_TEST_WORKERS=$HERMES_TEST_WORKERS) ===" >&2
+    set +e
+    docker exec -e HERMES_TEST_WORKERS="$HERMES_TEST_WORKERS" hermes-estate-twin bash -c '
+      set -euo pipefail
+      cd /opt/twin/hermes-agent
+      echo "twin-test: surface=in-twin host=$(hostname) interpreter=/usr/bin/python3 head=$(git rev-parse HEAD) dirty_files=$(git status --porcelain | wc -l) HERMES_TEST_WORKERS=${HERMES_TEST_WORKERS:-unset}"
+      if [ -f scripts/run_tests.sh ]; then
+        if getent hosts github.com >/dev/null 2>&1; then
+          bash scripts/run_tests.sh
+        else
+          echo "twin-test: offline (internal network) -> HERMES_PYTHON=/usr/bin/python3 run_tests.sh (no uv staging)"
+          env -u HERMES_HOME HERMES_PYTHON=/usr/bin/python3 bash scripts/run_tests.sh
+        fi
+      else
+        /usr/bin/python3 -m pytest tests/ -x -q
+      fi
+    '
+    RC=$?
+    set -e
+    if [ $RC -ne 0 ]; then fail $RC; else echo "twin-test: hermes-agent leg PASS" >&2; fi
+  else
+    echo "=== twin-test: hermes-agent suite SKIPPED (HERMES_TWIN_SKIP_AGENT=1) ===" >&2
+  fi
+  echo "=== twin-test: twin-tools suite ===" >&2
+  set +e
+  docker exec hermes-estate-twin bash -c '
+    set -euo pipefail
+    if [ -d /opt/twin-tools/tests ]; then
+      echo "Running twin-tools tests inside twin..."
+      python3 -m unittest discover -s /opt/twin-tools/tests -v
+    else
+      echo "No twin-tools tests found at /opt/twin-tools/tests"
+      exit 1
+    fi
+  '
+  RC=$?
+  set -e
+  if [ $RC -ne 0 ]; then fail $RC; else echo "twin-test: twin-tools leg PASS" >&2; fi
+  echo "=== twin-test: mock-model + fake-telegram probe ===" >&2
+  set +e
+  docker exec hermes-estate-twin bash -c '
+    set -euo pipefail
+    echo "Checking mock-model at http://mock-model:8080/health..."
+    python3 -c "
+import urllib.request, json, sys
+ok=True
+for url in [\"http://mock-model:8080/health\", \"http://fake-telegram:8081/health\"]:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            print(f\"  OK {url}: {r.read().decode()[:80]}\")
+    except Exception as e:
+        print(f\"  FAIL {url}: {e}\", file=sys.stderr)
+        ok=False
+sys.exit(0 if ok else 1)
+"
+  '
+  RC=$?
+  set -e
+  if [ $RC -ne 0 ]; then fail $RC; else echo "twin-test: probe leg PASS" >&2; fi
+  echo "=== twin-test: twin-eval.sh smoke test ===" >&2
+  TMPHOME=$(mktemp -d)
+  set +e
+  HOME="$TMPHOME" bash "$TWIN_DIR/scripts/twin-eval.sh" > /tmp/twin-eval-smoke.log 2>&1
+  cat /tmp/twin-eval-smoke.log >&2
+  grep -q "skipped: key not provisioned" /tmp/twin-eval-smoke.log
+  RC=$?
+  set -e
+  if [ $RC -ne 0 ]; then echo "  FAIL twin-eval.sh missing-key smoke test" >&2; fail 1; else echo "  PASS twin-eval.sh missing-key smoke test" >&2; fi
+  if [ $OVERALL_RC -ne 0 ]; then
+    echo "twin-test: OVERALL FAIL" >&2
+    exit $OVERALL_RC
+  fi
+  echo "twin-test: OVERALL PASS" >&2
+else
+  docker exec hermes-estate-twin bash -c "cd /opt/twin/hermes-agent && $*"
+fi

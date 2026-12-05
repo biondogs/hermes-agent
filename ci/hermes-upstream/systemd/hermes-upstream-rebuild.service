@@ -1,0 +1,16 @@
+[Unit]
+Description=Hermes upstream nightly rebuild (pull → build → test → gate fresh)
+Wants=network-online.target
+After=network-online.target
+OnFailure=hermes-upstream-rebuild-onfailure.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/local/projects/software-co-twin-harness
+ExecStart=/bin/bash -c 'mkdir -p $HOME/.hermes/hjobs/hermes-upstream-rebuild; exec /local/projects/software-co-twin-harness/ci/hermes-upstream/rebuild.sh >> $HOME/.hermes/hjobs/hermes-upstream-rebuild/rebuild.log 2>&1'
+# No secrets in env; stub LLM only via rebuild.sh
+Environment=TZ=UTC
+SyslogIdentifier=hermes-upstream-rebuild
+
+[Install]
+WantedBy=default.target

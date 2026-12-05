@@ -49,9 +49,9 @@ mounts all come from it (check with `docker inspect hermes-estate-twin`).
   references, and `ci/hermes-estate-twin/twin-root` is the pre-move copy
   (stale since 2026-11-19, mounted by no container). Never run, sync or edit a
   harness through the shared checkout.
-- **Not on master yet.** `ci/hermes-upstream/` lives only on the harness
-  worktree's branch. This document (on master) is the doctrine of record; the
-  harness worktree is where the scripts run.
+- **Landed on master** in this commit (t_7d933dd7): `ci/hermes-upstream/` (and
+  the full `ci/hermes-estate-twin/` harness) now live on master and run from the
+  protected worktree `/local/projects/software-co-twin-harness`.
 
 ## 3. Decision rule — which container
 

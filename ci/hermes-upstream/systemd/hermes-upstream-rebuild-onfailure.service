@@ -1,0 +1,6 @@
+[Unit]
+Description=Hermes upstream rebuild failure notifier (ops feed)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'echo "[ALERT] hermes-upstream-rebuild failed at $(date -u +%Y-%m-%dT%H:%M:%SZ) — see ~/.hermes/hjobs/hermes-upstream-rebuild/rebuild.log and journalctl --user -u hermes-upstream-rebuild" | systemd-cat -t hermes-upstream-rebuild-alert; /home/arch/.hermes/bin/hermes notify --feed ops --message "hermes-upstream-rebuild failed — check rebuild.log" 2>/dev/null || logger -t hermes-upstream-rebuild-alert "rebuild failed — ops notify unavailable"'

@@ -1,0 +1,17 @@
+{
+  "timestamp": "20261205-203500",
+  "upstream_sha": "8d682397213fdec272d84c36e85a5fe7ca6051e1",
+  "upstream_short": "8d68239",
+  "upstream_subject": "8d68239721 fix(desktop): label Desktop app vs agent versions clearly and deduplicate About & Updates (#164505)",
+  "dated_tag": "hermes-upstream:20261205-8d68239",
+  "result": "green",
+  "fresh_result": "pass",
+  "tests_passed": 114,
+  "tests_failed": 0,
+  "tests_total": 114,
+  "fresh_age": "0h (created 2026-12-05T15:35:41.682367286-05:00)",
+  "fresh_sha": "",
+  "drift": "fresh sha unknown; upstream is 8d68239",
+  "build_rc": 0,
+  "keep": 7
+}

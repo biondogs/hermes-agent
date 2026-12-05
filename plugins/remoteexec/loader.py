@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-EXECUTOR_SHA256 = ""
+EXECUTOR_SHA256 = "5ed2658f52c12017b52bd60e575417a4865f31fb3d69a825e3a57f24502508cd"
 
 try:
     _EXECUTOR_PATH = Path(__file__).with_name("rexec_executor.py")
@@ -36,7 +36,7 @@ LOADER = (
     "exec(compile(b,'rexec','exec'))"
 )
 
-BOOTSTRAP = f"python3 -I -S -c '{LOADER}'"
+BOOTSTRAP = f'python3 -I -S -c "{LOADER}"'
 SUBSYSTEM_LINE = "Subsystem rexec /usr/local/lib/rexec/rexec.py"
 ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._,:;=()'[]+-")
 

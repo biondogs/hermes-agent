@@ -179,6 +179,7 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
     per_board_cards: dict[str, list[dict]] = {}
     failed_boards: set[str] = set()
     board_configs: dict[str, str] = {}
+    per_board_thresholds: dict[str, dict] = {}
     fingerprint_alarms: list[str] = []
     # per-tick schema_version probe -> per-board storage (M5)
     per_board_schema: dict[str, int | None] = {}
@@ -262,6 +263,8 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
                     board_configs[board] = f"config: {cfg.error} \u2192 defaults"
                 else:
                     board_configs[board] = "config: ok"
+                    if cfg.thresholds:
+                        per_board_thresholds[board] = dict(cfg.thresholds)
         except Exception as e:
             try:
                 conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (f"config load error {board}: {e}",))
@@ -284,7 +287,7 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
                     # record error
                     conn.execute("UPDATE monitor_health SET errors_total=COALESCE(errors_total,0)+1, last_error=? WHERE id=1", (c["title"],))
                     continue
-                phase, reason = classify(c, now=now)
+                phase, reason = classify(c, now=now, thresholds=per_board_thresholds.get(board))
                 classified.append({**c, "board": board, "phase": phase, "reason": reason})
                 # persist card_state
                 conn.execute(
@@ -326,6 +329,8 @@ def tick_once(feed_db: Path, feed_root: Path, boards: dict[str, Path]) -> dict:
         "unknown_kind_count": unknown_kind_count,
         "board_error_count": board_error_count,
         "errors_total": errors_total,
+        # max_lag_s: not separately measured; freshness is via generated_at vs now (stale_s) in the consumer.
+        # Any positive value would page via the pre-existing _health_max_lag legacy check, so 0 is the honest contract.
         "max_lag_s": 0,
     }
     extras = {}

@@ -555,3 +555,42 @@ def test_r2m5_schema_version_per_board():
         estate = json.loads((feed_root / "estate" / "state.json").read_text())
         assert "board_schema_versions" in estate, f"estate keys: {estate.keys()}"
         assert set(estate["board_schema_versions"].keys()) == {"b1", "b2"}
+
+def test_r2m3_e2e_thresholds_via_tick():
+    """P1-A1: per-board thresholds must change verdict through tick_once, not just classify()."""
+    import importlib.util as _ilu, pathlib as _pl, time as _time
+    with tempfile.TemporaryDirectory() as td:
+        td = _pl.Path(td)
+        now = int(_time.time())
+        board_db = td / "board.db"
+        conn = sqlite3.connect(board_db)
+        conn.executescript("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, block_kind TEXT, current_run_id INTEGER, last_heartbeat_at INTEGER); CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER); CREATE TABLE task_links(child_id TEXT, parent_id TEXT);")
+        # ready card 1900s old: default READY_STALL=1800 -> stalled, with 3600 -> moving
+        conn.execute("INSERT INTO tasks(id,status) VALUES ('t1','ready')")
+        conn.execute("INSERT INTO task_events(task_id,kind,created_at) VALUES ('t1','created', ?)", (now - 1900,))
+        conn.commit(); conn.close()
+        # without custom thresholds -> stalled
+        feed_root = td / "feed1"; feed_db = feed_root / "feed.db"
+        spec = _ilu.spec_from_file_location("feedd_r2m3_e2e_a", str(_pl.Path(__file__).parent.parent / "feedd.py"))
+        mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+        mod.tick_once(feed_db, feed_root, {"tb": board_db})
+        estate = json.loads((feed_root / "estate" / "state.json").read_text())
+        cards = estate.get("boards", {}).get("tb", {}).get("cards", []) or estate.get("per_board", {}).get("tb", []) or []
+        # find t1 via boards export or estate-level
+        # fallback: check board state.json
+        if not cards:
+            bj = json.loads((feed_root / "boards" / "tb" / "state.json").read_text())
+            cards = bj.get("cards", [])
+        assert any(c.get("task_id") == "t1" and c.get("phase") == "stalled" for c in cards), f"without thresholds t1 should be stalled: {cards}"
+        # with READY_STALL=3600 via board-feed.yaml -> moving
+        (td / "board-feed.yaml").write_text("version: 1\nthresholds:\n  READY_STALL: 3600\n")
+        feed_root2 = td / "feed2"; feed_db2 = feed_root2 / "feed.db"
+        spec2 = _ilu.spec_from_file_location("feedd_r2m3_e2e_b", str(_pl.Path(__file__).parent.parent / "feedd.py"))
+        mod2 = _ilu.module_from_spec(spec2); spec2.loader.exec_module(mod2)
+        mod2.tick_once(feed_db2, feed_root2, {"tb": board_db})
+        estate2 = json.loads((feed_root2 / "estate" / "state.json").read_text())
+        cards2 = []
+        bj2_path = feed_root2 / "boards" / "tb" / "state.json"
+        if bj2_path.exists():
+            cards2 = json.loads(bj2_path.read_text()).get("cards", [])
+        assert any(c.get("task_id") == "t1" and c.get("phase") == "moving" for c in cards2), f"with READY_STALL=3600 t1 should be moving: {cards2}"

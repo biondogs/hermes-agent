@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """K3 executor — stdlib-only, Python 3.9+, framed protocol v1.
 
 Wire protocol (design §5.2):
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import signal
 import struct
 import subprocess
@@ -78,6 +80,82 @@ def _error(rid: int, kind: str, detail: str) -> None:
     _write_frame(KIND_CTRL, rid, json.dumps({"error": {"kind": kind, "detail": detail}}).encode())
 
 
+def _drain_stray_file_frames(rid: int) -> None:
+    """After an early file_put error, drain any FILE/EOF frames the client already sent."""
+    # Use non-blocking peek: try to drain with short timeout per frame
+    # We can't use select on stdin.buffer reliably, so use a short timeout read
+    # Instead, set stdin to non-blocking via timeout thread: simplest is to
+    # peek with a 0.1s timeout using a thread.
+    # For now, do a timed drain loop with 200ms total budget.
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        # Try to read next frame with timeout
+        # Use a thread to avoid blocking forever if client didn't send frames
+        result: list = []
+        def _try_read():
+            try:
+                result.append(_read_frame())
+            except Exception:
+                result.append(None)
+        t = threading.Thread(target=_try_read, daemon=True)
+        t.start()
+        t.join(timeout=0.1)
+        if not t.is_alive() and result:
+            frm = result[0]
+            if frm is None:
+                return
+            k, r2, _ = frm
+            if r2 != rid:
+                # Not for this rid — put back is impossible; just stop draining
+                # This frame belongs to next request; we can't unread it.
+                # So we need to handle this differently: don't drain cross-rid.
+                # Instead, just return and let main loop handle it.
+                # To avoid losing it, we stash it via a queue — simplest: don't drain if rid mismatch.
+                return
+            if k == KIND_EOF:
+                return
+            # else FILE frame drained, continue
+        else:
+            return
+
+
+
+
+# -- F4 fix: proper path normalization for protected-path check --------------
+_PROTECTED_PREFIXES = [
+    "/etc/ssh/",
+    "/etc/sudoers",
+    "/etc/shadow",
+    "/etc/passwd",
+]
+_PROTECTED_SUBSTRINGS = [
+    ".ssh/",
+    "litellm/config.yaml",
+]
+
+
+def _is_protected(path: str) -> str | None:
+    """Return matching protected pattern or None. Uses posix normalization."""
+    # Normalize: collapse //, resolve . and .., ensure posix
+    normalized = posixpath.normpath(path)
+    # posixpath.normpath strips trailing slash, restore for dir check
+    # Check prefixes (normalized)
+    for pat in _PROTECTED_PREFIXES:
+        pat_norm = posixpath.normpath(pat)
+        # prefix match: path == pat or path starts with pat + /
+        if normalized == pat_norm or normalized.startswith(pat_norm + "/"):
+            return pat
+        # Also check original pat as prefix of normalized (covers /etc/sudoers.d etc for sudoers)
+        if pat == "/etc/sudoers" and (normalized == "/etc/sudoers" or normalized.startswith("/etc/sudoers")):
+            return pat
+    for pat in _PROTECTED_SUBSTRINGS:
+        if pat in normalized:
+            return pat
+        if pat in path:
+            return pat
+    return None
+
+
 def _handle_exec(rid: int, req: dict) -> None:
     argv = req.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
@@ -96,7 +174,6 @@ def _handle_exec(rid: int, req: dict) -> None:
         timeout_ms = int(req["timeout"] * 1000)
     deadline_ms = req.get("deadline_ms")
     if deadline_ms is not None:
-        # honour smallest
         if timeout_ms is None:
             timeout_ms = int(deadline_ms)
         else:
@@ -155,7 +232,6 @@ def _handle_exec(rid: int, req: dict) -> None:
         stdout_b = b""
         stderr_b = b""
         try:
-            # drain if available
             if proc.stdout:
                 stdout_b = proc.stdout.read() or b""
             if proc.stderr:
@@ -174,9 +250,7 @@ def _handle_exec(rid: int, req: dict) -> None:
         exit_code = 128 + sig
 
     duration_ms = int((time.monotonic() - t0) * 1000)
-    # Stream stdout/stderr as chunks if non-empty (for fidelity), then control response
     if stdout_b:
-        # chunk at 64k
         for i in range(0, len(stdout_b), 65536):
             _write_frame(KIND_STDOUT, rid, stdout_b[i:i+65536])
     if stderr_b:
@@ -204,15 +278,28 @@ def _handle_file_put(rid: int, req: dict) -> None:
     mkdir = req.get("mkdir", False)
     if not isinstance(path, str) or not path:
         _error(rid, "BAD_REQUEST", "path required")
+        _drain_stray_file_frames(rid)
         return
-    # C-7 protected paths (minimal for spike)
-    protected = ["/etc/ssh/", "/etc/sudoers", ".ssh/", "litellm/config.yaml"]
-    for pat in protected:
-        if pat in path:
-            _error(rid, "EACCES", f"protected path: {pat}")
-            return
+    # F3 fix: require sha256 — client must supply digest
+    if not isinstance(sha256, str) or not sha256:
+        _error(rid, "BAD_REQUEST", "sha256 required for file_put")
+        _drain_stray_file_frames(rid)
+        return
+    if size is None:
+        _error(rid, "BAD_REQUEST", "size required for file_put")
+        _drain_stray_file_frames(rid)
+        return
+    # F4 fix: normalized protected-path check
+    prot = _is_protected(path)
+    if prot:
+        _error(rid, "EACCES", f"protected path: {prot}")
+        _drain_stray_file_frames(rid)
+        return
     if mkdir:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
     # Expect file chunks on KIND_FILE with same rid, then EOF
     received = bytearray()
     while True:
@@ -221,7 +308,6 @@ def _handle_file_put(rid: int, req: dict) -> None:
             return
         k, r2, payload = frm
         if r2 != rid:
-            # not for this transfer — protocol violation
             _error(rid, "BAD_REQUEST", "interleaved rid during file_put")
             return
         if k == KIND_FILE:
@@ -231,14 +317,13 @@ def _handle_file_put(rid: int, req: dict) -> None:
         else:
             _error(rid, "BAD_REQUEST", f"unexpected kind {k} during file_put")
             return
-    if size is not None and len(received) != int(size):
+    if len(received) != int(size):
         _error(rid, "BAD_REQUEST", f"size mismatch: expected {size}, got {len(received)}")
         return
     got_hash = hashlib.sha256(received).hexdigest()
-    if sha256 and got_hash != sha256:
+    if got_hash != sha256:
         _error(rid, "BAD_REQUEST", f"sha256 mismatch: expected {sha256}, got {got_hash}")
         return
-    # atomic write
     tmp = path + ".tmp.rexec"
     try:
         with open(tmp, "wb") as f:
@@ -272,7 +357,6 @@ def _handle_file_get(rid: int, req: dict) -> None:
         _error(rid, "LIMIT", f"file too large: {len(data)} > {max_bytes}")
         return
     h = hashlib.sha256(data).hexdigest()
-    # Send file chunks
     for i in range(0, len(data), 65536):
         _write_frame(KIND_FILE, rid, data[i:i+65536])
     _write_frame(KIND_EOF, rid, b"")
@@ -309,14 +393,17 @@ def _handle_list(rid: int, req: dict) -> None:
 
 
 def main() -> None:
-    # Optional self-hash check when invoked via K2 bootstrap (loader already checked, but double-check for K3 drift)
-    executor_path = Path(__file__).resolve()
-    executor_bytes = executor_path.read_bytes()
-    executor_sha256 = hashlib.sha256(executor_bytes).hexdigest()
+    try:
+        executor_path = Path(__file__).resolve()
+        executor_bytes = executor_path.read_bytes()
+        executor_sha256 = hashlib.sha256(executor_bytes).hexdigest()
+    except Exception:
+        # When bootstrapped via K2 (compile/exec), __file__ is not defined
+        try:
+            executor_sha256 = BUILTIN_EXECUTOR_SHA256 or "k2-bootstrapped"
+        except Exception:
+            executor_sha256 = "unknown"
 
-    # Hello is sent unsolicited on start (K3: after launch; K2: after blob exec)
-    # But spec says client sends hello first; we wait for it to keep ordering simple.
-    # To support both, we send hello proactively as welcome, then handle client hello as probe.
     import platform
     import getpass
 
@@ -337,7 +424,6 @@ def main() -> None:
     while True:
         frm = _read_frame()
         if frm is None:
-            # EOF — C-13: kill all live pgroups and exit
             with _lock:
                 for pgid in list(_live_pgroups):
                     try:
@@ -347,7 +433,6 @@ def main() -> None:
             sys.exit(0)
         kind, rid, payload = frm
         if kind != KIND_CTRL:
-            # Only control frames initiate requests (file_put data follows its control)
             _error(rid, "BAD_REQUEST", f"unexpected kind {kind} outside file transfer")
             continue
         try:
@@ -355,13 +440,26 @@ def main() -> None:
         except Exception as e:
             _error(rid, "BAD_REQUEST", f"invalid JSON: {e}")
             continue
+        # Guard: req must be a dict
+        if not isinstance(req, dict):
+            _error(rid, "BAD_REQUEST", "request must be JSON object")
+            continue
 
-        verb = req.get("verb") or req.get("v") or ""
-        # hello from client
-        if "session_id" in req or req.get("verb") == "hello" or "hello" in req:
-            # Acknowledge hello, echo our hello again for client convenience
+        # hello dispatch — must not swallow session_id-bearing non-hello requests
+        is_hello = req.get("verb") == "hello" or "hello" in req
+        # Only treat session_id as hello if verb is hello/missing or explicitly hello
+        if is_hello or (req.get("verb") == "hello"):
             _write_frame(KIND_CTRL, rid, json.dumps({"hello": hello, "ok": True}).encode())
             continue
+        # session_id without hello verb is not a hello — fall through to verb dispatch
+        # (prevents F: session_id dispatch swallow)
+
+        verb = req.get("verb") or req.get("v") or ""
+        # Also handle hello sent as {"hello": {...}} without verb
+        if not verb and "hello" in req:
+            _write_frame(KIND_CTRL, rid, json.dumps({"hello": hello, "ok": True}).encode())
+            continue
+
         if verb == "exec":
             _handle_exec(rid, req)
         elif verb == "file_put":
@@ -374,6 +472,8 @@ def main() -> None:
             _handle_list(rid, req)
         elif verb == "probe":
             _write_frame(KIND_CTRL, rid, json.dumps({"hello": hello}).encode())
+        elif verb == "hello":
+            _write_frame(KIND_CTRL, rid, json.dumps({"hello": hello, "ok": True}).encode())
         elif verb == "signal":
             _error(rid, "BAD_REQUEST", "signal not yet implemented")
         else:

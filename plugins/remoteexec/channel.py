@@ -132,15 +132,24 @@ class Channel:
         h = hashlib.sha256(data).hexdigest()
         req = {"verb": "file_put", "path": remote_path, "size": len(data), "sha256": h, "mkdir": mkdir}
         self._write_frame(KIND_CTRL, rid, json.dumps(req).encode())
-        # send file chunks
+        # send file chunks — use non-blocking peek for early error is not possible with this
+        # framed protocol, so we send chunks optimistically; server will drain on early reject.
         for i in range(0, len(data), 65536):
             self._write_frame(KIND_FILE, rid, data[i:i+65536])
         self._write_frame(KIND_EOF, rid, b"")
-        frm = self._read_frame()
-        assert frm is not None
-        kind, r2, payload = frm
-        assert r2 == rid
-        return json.loads(payload.decode())
+        # Drain until we get the CTRL response for this rid (server may have errored early
+        # and we need to skip its FILE/EOF handling)
+        while True:
+            frm = self._read_frame()
+            if frm is None:
+                raise RuntimeError("executor died during file_put")
+            kind, r2, payload = frm
+            if r2 != rid:
+                continue
+            if kind == KIND_CTRL:
+                return json.loads(payload.decode())
+            # FILE/EOF echoes shouldn't happen for file_put response; ignore if they do
+            continue
 
     def file_get(self, remote_path: str) -> tuple[dict, bytes]:
         rid = self._next_rid()

@@ -40,6 +40,14 @@ from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
+from agent.reasoning_effort_stepdown import (
+    is_reasoning_effort_value_rejection,
+    lookup_stepdown,
+    remember_stepdown,
+    requested_effort_from_kwargs,
+    rewrite_kwargs_effort,
+    stepdown_target,
+)
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
 )
@@ -6489,6 +6497,14 @@ def _build_call_kwargs(
             if reasoning_config is None:
                 reasoning_config = task_reasoning
     caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+    # Step-down cache: if this route previously rejected an effort, start at the accepted one
+    cached = lookup_stepdown(provider_norm, effective_base, model)
+    if cached and isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is not False:
+        cur = str(reasoning_config.get("effort") or "").strip().lower()
+        if cur and cur != cached:
+            from agent.reasoning_effort import EFFORT_LADDER as _LAD
+            if cur in _LAD and cached in _LAD and _LAD.index(cur) >= _LAD.index(cached):
+                reasoning_config = {**reasoning_config, "effort": cached}
     reasoning_config = clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), chat_endpoint_efforts(model, effective_base))
     projection = _project_provider_profile(provider, provider_norm, model, effective_base, reasoning_config, data_use_requirement(messages))
     kwargs.update(projection.top_level)
@@ -7432,6 +7448,35 @@ def _ladder_parameter_rungs(
                          kwargs, rejection)
             return _ParameterRepair(resp, None, retry_kwargs, (*repairs, strip))
         kwargs, repairs = retry_kwargs, (*repairs, strip)
+    # Generic reasoning-effort step-down: handles "unsupported reasoning_effort value: 'medium', expected one of (...)"
+    while not aux_errors.resend_cannot_help(first_err.verdict) and is_reasoning_effort_value_rejection(str(first_err.error)):
+        cur_effort = requested_effort_from_kwargs(kwargs)
+        if not cur_effort:
+            break
+        target = stepdown_target(cur_effort, str(first_err.error))
+        if target is None and cur_effort.lower() not in ("none", "off"):
+            break
+        if target is not None:
+            if target.lower() in ("none", "off"):
+                stripped = _without_reasoning_fields(kwargs)
+                if stripped is None:
+                    break
+                retry_kwargs = stripped
+                logger.info("Auxiliary %s%s: reasoning effort %r rejected; stripping reasoning \u2014 %s", task or "call", tag, cur_effort, first_err.error)
+            else:
+                retry_kwargs = rewrite_kwargs_effort(kwargs, target)
+                if retry_kwargs is None:
+                    break
+                logger.info("Auxiliary %s%s: reasoning effort %r rejected; retrying at %r \u2014 %s", task or "call", tag, cur_effort, target, first_err.error)
+            resp, first_err = yield from _rung(_LadderStep("call", (client, retry_kwargs)), _param_rung_accepts, route)
+            if first_err is None:
+                eff_to_remember = target if target and target.lower() not in ("none", "off") else None
+                if eff_to_remember:
+                    remember_stepdown(route.resolved_provider, route.base_info or route.resolved_base_url, kwargs.get("model"), eff_to_remember)
+                return _ParameterRepair(resp, None, retry_kwargs, (*repairs, "stepdown"))
+            kwargs, repairs = retry_kwargs, (*repairs, "stepdown")
+            continue
+        break
     return _ParameterRepair(None, first_err, kwargs, repairs)
 
 

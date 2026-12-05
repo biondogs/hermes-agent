@@ -1296,6 +1296,16 @@ def _reasoning_config_for_wire(agent):
         # the route default — as the auxiliary ladder does; resending would 400 identically.
         agent._wire_reasoning_config = None
         return None
+    # Step-down cache: if this route previously rejected an effort, start at the accepted one
+    if isinstance(cfg, dict) and cfg.get("enabled") is not False:
+        from agent.reasoning_effort_stepdown import lookup_stepdown
+        cached = lookup_stepdown(getattr(agent, "provider", None), getattr(agent, "base_url", None), getattr(agent, "model", None))
+        if cached:
+            cur = str(cfg.get("effort") or "").strip().lower()
+            if cur and cur != cached:
+                from agent.reasoning_effort import EFFORT_LADDER as _LAD2
+                if cur in _LAD2 and cached in _LAD2 and _LAD2.index(cur) >= _LAD2.index(cached):
+                    cfg = {**cfg, "effort": cached}
     if cfg is None:
         # Unset effort: the profile's default (custom/OpenAI-compatible: medium) rather than the
         # route's own, recorded below as what went out so a rejection of it lands in the branch above.

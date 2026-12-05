@@ -702,6 +702,29 @@ def recover_after_classification(
     # warmed its caps cache before the route flipped keeps sending it. One-shot: never send a
     # disable again on this route (the wire builder omits it → route default), queue a catalog
     # refresh so the guard is right next time (no-op for providers without a catalog), retry.
+    # Generic reasoning-effort step-down: when a provider rejects a specific effort value (e.g. qwen4 400
+    # "unsupported reasoning_effort value: 'medium', expected one of ('xhigh','high','low','off')"),
+    # retry at the next lower level (parsing expected-one-of when present), remember per route.
+    # No operator warning on successful step-down; warn only if every level is rejected.
+    from agent.reasoning_effort_stepdown import is_reasoning_effort_value_rejection, stepdown_target, remember_stepdown
+    if is_reasoning_effort_value_rejection(str(api_error)):
+        sent = getattr(agent, "_wire_reasoning_config", None)
+        cur = str((sent or {}).get("effort") or "").strip().lower() if isinstance(sent, dict) else ""
+        if cur and cur not in (None, "", "none"):
+            target = stepdown_target(cur, str(api_error))
+            if target is not None:
+                if target.lower() in ("none", "off"):
+                    agent._reasoning_effort_rejected = True
+                    logger.info("%sReasoning-effort step-down: %r rejected, stripping reasoning (route default) for %s: %s", agent.log_prefix, cur, agent.model, api_error)
+                    return True, recovered_with_pool
+                else:
+                    try:
+                        agent._reasoning_config = {**(agent._reasoning_config or {}), "effort": target, "enabled": True}
+                    except Exception:
+                        agent._reasoning_config = {"enabled": True, "effort": target}
+                    remember_stepdown(agent.provider, getattr(agent, "base_url", None), agent.model, target)
+                    logger.info("%sReasoning-effort step-down: %r rejected, retrying at %r for %s: %s", agent.log_prefix, cur, target, agent.model, api_error)
+                    return True, recovered_with_pool
     if (
         classified.reason == FailoverReason.reasoning_mandatory
         and _retry.reasoning_mandatory_retry_visit != route_visit(agent)

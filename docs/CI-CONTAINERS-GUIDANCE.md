@@ -1,4 +1,4 @@
-> Status: current (software-co CI/CD doctrine). Card t_6d1b4e61 (CI-CONTAINERS-3-GUIDANCE), 2026-11-01. Revised 2026-11-19 by card t_42ab1cec (twin receipt hygiene: §5a offline in-twin run surface, §5b broken/stale twin, §6a receipt labeling rule, `twin-clone-test`). Revised 2026-11-28 by card t_c2cdd571 (§3 row + §5c: gateway/worker restart drills move to the twin drill rig `hermes-estate-twin-drill`, build card t_9867124f). Parents: t_e26d9c1f (fresh-upstream container, commit `dc42521`) and t_9953d256 (estate twin, commit `b859885`). Companion: `docs/STANDING-CONTAINERS-PATTERN.md` (the generalized pattern), per-container READMEs under `ci/hermes-upstream/` and `ci/hermes-estate-twin/`.
+> Status: current (software-co CI/CD doctrine). Card t_6d1b4e61 (CI-CONTAINERS-3-GUIDANCE), 2026-11-01. Revised 2026-11-19 by card t_42ab1cec (twin receipt hygiene: §5a offline in-twin run surface, §5b broken/stale twin, §6a receipt labeling rule, `twin-clone-test`). Revised 2026-11-28 by card t_c2cdd571 (§3 row + §5c: gateway/worker restart drills move to the twin drill rig `hermes-estate-twin-drill`, build card t_9867124f). Revised 2026-12-05 by card t_eff869cb (§2a harness home: both harnesses run from the protected worktree `/local/projects/software-co-twin-harness`, after FIX-FOREVER t_e95dd82c; §3 and §6 paths pinned to it). Parents: t_e26d9c1f (fresh-upstream container, commit `dc42521`) and t_9953d256 (estate twin, commit `b859885`). Companion: `docs/STANDING-CONTAINERS-PATTERN.md` (the generalized pattern), per-container READMEs under `ci/hermes-upstream/` and `ci/hermes-estate-twin/`.
 
 # CI Containers — how software-co builds and tests Hermes work
 
@@ -29,9 +29,36 @@ results nobody can vouch for.
 | Entry points | `ci/hermes-upstream/run-branch.sh`, `rebuild.sh`, `health.sh` | `scripts/twin-clone-test` (test a ref, offline, self-labeling receipt — §5a), `twin-shell`, `twin-test`, `twin-rebase-check`, `sync-now`, `Makefile` |
 | README | `ci/hermes-upstream/README.md` | `ci/hermes-estate-twin/README.md` |
 
+### 2a. Harness home: where the `ci/` paths live (card t_eff869cb)
+
+Both harnesses run from the protected worktree
+**`/local/projects/software-co-twin-harness`**
+(`/local/projects/software-co-twin-harness/ci/hermes-upstream/` and
+`/local/projects/software-co-twin-harness/ci/hermes-estate-twin/`). Every
+relative `ci/...` path in this document resolves from there. The
+`hermes-upstream-rebuild.service` and `hermes-estate-twin-sync.service` units
+run their scripts from it, and the `hermes-estate-twin` container's bind
+mounts all come from it (check with `docker inspect hermes-estate-twin`).
+
+- **Not the shared checkout.** `/local/projects/software-co` switches feature
+  branches all day. A branch without `ci/hermes-upstream/` once deleted the
+  tracked harness from disk and the nightly rebuild died for three nights
+  (FIX-FOREVER t_e95dd82c). In the shared checkout, `ci/hermes-upstream` is
+  only a compat symlink to
+  `/local/projects/software-co-twin-harness/ci/hermes-upstream` for old
+  references, and `ci/hermes-estate-twin/twin-root` is the pre-move copy
+  (stale since 2026-11-19, mounted by no container). Never run, sync or edit a
+  harness through the shared checkout.
+- **Not on master yet.** `ci/hermes-upstream/` lives only on the harness
+  worktree's branch. This document (on master) is the doctrine of record; the
+  harness worktree is where the scripts run.
+
 ## 3. Decision rule — which container
 
 Ask **"where does this change have to work?"**
+
+Commands below run from the harness home (§2a): `cd
+/local/projects/software-co-twin-harness` first, or use the absolute path.
 
 - It has to work on **clean upstream** (a PR will merge into `main` without our
   hotfixes) → **fresh**.
@@ -42,10 +69,10 @@ Ask **"where does this change have to work?"**
 
 | Work class | Container | Command |
 |---|---|---|
-| Upstream-bound feature, upstream PR prep/validation | fresh | `ci/hermes-upstream/run-branch.sh <worktree> [pytest args]` |
-| "Does X still work on current upstream?" canary | fresh | `ci/hermes-upstream/run-branch.sh ./hermes-board-layers` |
-| Porting a local hotfix / carrying the stack onto a new upstream ref | twin first, then fresh | `ci/hermes-estate-twin/scripts/twin-rebase-check <upstream-ref>` for the dry-run; final validation via `run-branch.sh` on the rebased branch |
-| Estate regression (hotfix-stack tests, gateway/kanban behavior as deployed) | twin | a specific ref/branch: `ci/hermes-estate-twin/scripts/twin-clone-test --repo <repo> --ref <rev> -- <test paths>` (§5a); the twin checkout as synced: `ci/hermes-estate-twin/scripts/twin-test [pytest args]` |
+| Upstream-bound feature, upstream PR prep/validation | fresh | `/local/projects/software-co-twin-harness/ci/hermes-upstream/run-branch.sh <worktree> [pytest args]` |
+| "Does X still work on current upstream?" canary | fresh | `/local/projects/software-co-twin-harness/ci/hermes-upstream/run-branch.sh /local/projects/software-co/hermes-board-layers` |
+| Porting a local hotfix / carrying the stack onto a new upstream ref | twin first, then fresh | `/local/projects/software-co-twin-harness/ci/hermes-estate-twin/scripts/twin-rebase-check <upstream-ref>` for the dry-run; final validation via `run-branch.sh` on the rebased branch |
+| Estate regression (hotfix-stack tests, gateway/kanban behavior as deployed) | twin | a specific ref/branch: `/local/projects/software-co-twin-harness/ci/hermes-estate-twin/scripts/twin-clone-test --repo <repo> --ref <rev> -- <test paths>` (§5a); the twin checkout as synced: `ci/hermes-estate-twin/scripts/twin-test [pytest args]` |
 | Profile / SOUL / config changes that should be regression-tested before touching the live estate | twin | `make sync` → `twin-shell` → edit/inspect inside twin → `twin-test`; twin `verify.sh` already checks profile set + config parse on every sync |
 | Reproducing a reported Hermes bug | twin if it smells estate-specific; fresh if it smells upstream | repro in the container that matches the report; if unsure, reproduce in both — the one that reproduces localizes the bug |
 | Interactive exploration of either world | fresh (throwaway `HERMES_HOME`) / twin (`twin-shell`) | never the live estate |
@@ -216,12 +243,12 @@ A test result is only evidence if the exact code and environment are
 identified. Every card that ran container tests states:
 
 - **fresh:** the dated tag and upstream sha from
-  `ci/hermes-upstream/status.json` at test time
+  `/local/projects/software-co-twin-harness/ci/hermes-upstream/status.json` at test time
   (e.g. `hermes-upstream:20261101-c627ec8`,
   upstream `c627ec84664d…`). The dated tag is never overwritten, so a result
   can be re-verified by running that tag directly.
 - **twin:** the live sha and branch from
-  `ci/hermes-estate-twin/twin-root/STATUS.md` (e.g.
+  `/local/projects/software-co-twin-harness/ci/hermes-estate-twin/twin-root/STATUS.md` (e.g.
   `a0107dcf9090837468f0bcb1e4a17d30b93a77ab` @
   `local/hotfix-carried-2026-11-01-0935`) **plus** the sync timestamp — twin
   content is time-varying, so timestamp + sha together pin what you actually
@@ -231,15 +258,16 @@ identified. Every card that ran container tests states:
 Before starting work, check health and age:
 
 ```bash
+cd /local/projects/software-co-twin-harness   # harness home (§2a), never the shared checkout
 ./ci/hermes-upstream/health.sh            # fresh age, last result, drift
 cat ci/hermes-upstream/STATUS.md          # human summary
 cat ci/hermes-estate-twin/twin-root/STATUS.md   # twin sync stamp, PASS/FAIL, quarantine
 ```
 
 - `fresh` older than ~48 h or last build red → `./ci/hermes-upstream/rebuild.sh`
-  first (long job → hjob per G-29: `~/.hermes/scripts/hjob start <card-id> -- ci/hermes-upstream/rebuild.sh`).
+  first (long job → hjob per G-29: `~/.hermes/scripts/hjob start <card-id> -- /local/projects/software-co-twin-harness/ci/hermes-upstream/rebuild.sh`).
 - twin STATUS older than ~2× the sync cadence, or quarantined → `make sync`
-  (from `ci/hermes-estate-twin/`) and read STATUS again before testing.
+  (from `/local/projects/software-co-twin-harness/ci/hermes-estate-twin/`) and read STATUS again before testing.
 - Never report results against "latest" — always the pinned tag/sha.
 
 ### 6a. Receipt labeling rule: what counts as a "twin" run (card t_42ab1cec)

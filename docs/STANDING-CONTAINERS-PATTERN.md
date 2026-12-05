@@ -1,4 +1,4 @@
-> Status: current (pattern doctrine). Card t_6d1b4e61 (CI-CONTAINERS-3-GUIDANCE), 2026-11-01. Instance of this pattern on software-co: `docs/CI-CONTAINERS-GUIDANCE.md`. Live instances: `ci/hermes-upstream/` (t_e26d9c1f, commit `dc42521`), `ci/hermes-estate-twin/` (t_9953d256, commit `b859885`). Revised 2026-11-28 by card t_c2cdd571: §2(e) drill rig (restart drills leave the host; operator direction 2026-11-28), cheat-sheet line in §4. Scope note: the operator ruled 2026-11-01 that software-co is the estate's only dev board — the other boards are operations boards — so this document contains **no candidate-twin proposals for other boards**; it ends with the routing rule that brings such work here (§4).
+> Status: current (pattern doctrine). Card t_6d1b4e61 (CI-CONTAINERS-3-GUIDANCE), 2026-11-01. Instance of this pattern on software-co: `docs/CI-CONTAINERS-GUIDANCE.md`. Live instances: `ci/hermes-upstream/` (t_e26d9c1f, commit `dc42521`), `ci/hermes-estate-twin/` (t_9953d256, commit `b859885`). Revised 2026-11-28 by card t_c2cdd571: §2(e) drill rig (restart drills leave the host; operator direction 2026-11-28), cheat-sheet line in §4. Revised 2026-12-05 by card t_eff869cb: §3 step 9 (run harnesses from a protected worktree) and §4 cheat-sheet paths pinned to the harness home `/local/projects/software-co-twin-harness` (after FIX-FOREVER t_e95dd82c; live instances now run from `/local/projects/software-co-twin-harness/ci/`). Scope note: the operator ruled 2026-11-01 that software-co is the estate's only dev board — the other boards are operations boards — so this document contains **no candidate-twin proposals for other boards**; it ends with the routing rule that brings such work here (§4).
 
 # Standing Containers for Ongoing Work — the generalized pattern
 
@@ -167,6 +167,12 @@ Live instance: `hermes-estate-twin-drill` in `ci/hermes-estate-twin/drill/` — 
    evidence to pin.
 8. Commit everything to the owning repo — the containers are repo artifacts,
    not host pets.
+9. Point timers, units and bind mounts at a **protected worktree** that nobody
+   switches branches in, never at the shared dev checkout. A branch switch in
+   the shared checkout deletes a tracked harness from disk, and the timer then
+   fails silently (software-co lost three nightly rebuilds this way, card
+   t_e95dd82c; harness home now `/local/projects/software-co-twin-harness`,
+   `docs/CI-CONTAINERS-GUIDANCE.md` §2a).
 
 ## 4. When another board should use these (operator ruling 2026-11-01)
 
@@ -200,11 +206,11 @@ plain text.
 ### Cheat sheet (drop verbatim into other boards' guidance)
 
 > **Hermes build/test work runs in software-co's standing containers — never on the live estate.**
-> Upstream-bound work (features, PR prep): `ci/hermes-upstream/run-branch.sh <worktree>` in `hermes-upstream:fresh`.
-> Estate-shaped work (hotfix rebases, profile/SOUL/config regression, bug repro): `ci/hermes-estate-twin` — `twin-test`, `twin-rebase-check`, `twin-shell`.
-> Gateway/worker restart drills (a gateway restarted while a card runs): the twin drill rig `hermes-estate-twin-drill` (`ci/hermes-estate-twin/drill/`) — never a host drill unit.
+> Upstream-bound work (features, PR prep): `/local/projects/software-co-twin-harness/ci/hermes-upstream/run-branch.sh <worktree>` in `hermes-upstream:fresh`.
+> Estate-shaped work (hotfix rebases, profile/SOUL/config regression, bug repro): `/local/projects/software-co-twin-harness/ci/hermes-estate-twin` — `twin-test`, `twin-rebase-check`, `twin-shell`.
+> Gateway/worker restart drills (a gateway restarted while a card runs): the twin drill rig `hermes-estate-twin-drill` (`/local/projects/software-co-twin-harness/ci/hermes-estate-twin/drill/`) — never a host drill unit.
 > File it on the **software-co** board (swco-butler; default orchestrator for cross-board) and demand a pinned image tag + sha as the test receipt.
-> Full decision rule + evidence requirements: `software-co/docs/CI-CONTAINERS-GUIDANCE.md`.
+> Full decision rule + evidence requirements: `software-co/docs/CI-CONTAINERS-GUIDANCE.md` (master). Harness home is the protected worktree `/local/projects/software-co-twin-harness`, never the shared checkout (it switches branches).
 
 ## 5. Cost & retention as built (software-co, measured 2026-11-01)
 

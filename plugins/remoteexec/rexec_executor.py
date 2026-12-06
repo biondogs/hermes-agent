@@ -44,6 +44,7 @@ KIND_FD3 = 0x07
 # Global live pgroups for EOF-kill
 _live_pgroups: set[int] = set()
 _lock = threading.Lock()
+_pending_frames: list = []  # buffered frames for per-rid state machine (R2-3 fix)
 
 
 def _write_frame(kind: int, rid: int, payload: bytes) -> None:
@@ -83,17 +84,14 @@ def _error(rid: int, kind: str, detail: str) -> None:
     _write_frame(KIND_CTRL, rid, json.dumps({"error": {"kind": kind, "detail": detail}}).encode())
 
 
-def _drain_stray_file_frames(rid: int) -> None:
-    """After an early file_put error, drain any FILE/EOF frames the client already sent."""
-    # Use non-blocking peek: try to drain with short timeout per frame
-    # We can't use select on stdin.buffer reliably, so use a short timeout read
-    # Instead, set stdin to non-blocking via timeout thread: simplest is to
-    # peek with a 0.1s timeout using a thread.
-    # For now, do a timed drain loop with 200ms total budget.
+def _drain_stray_file_frames(rid: int, pending: list | None = None) -> None:
+    """After an early file_put error, drain any FILE/EOF frames the client already sent.
+    If a different rid appears, stash it in pending for the main loop to consume.
+    """
+    if pending is None:
+        pending = _pending_frames
     deadline = time.monotonic() + 0.5
     while time.monotonic() < deadline:
-        # Try to read next frame with timeout
-        # Use a thread to avoid blocking forever if client didn't send frames
         result: list = []
         def _try_read():
             try:
@@ -109,15 +107,10 @@ def _drain_stray_file_frames(rid: int) -> None:
                 return
             k, r2, _ = frm
             if r2 != rid:
-                # Not for this rid — put back is impossible; just stop draining
-                # This frame belongs to next request; we can't unread it.
-                # So we need to handle this differently: don't drain cross-rid.
-                # Instead, just return and let main loop handle it.
-                # To avoid losing it, we stash it via a queue — simplest: don't drain if rid mismatch.
+                pending.append(frm)
                 return
             if k == KIND_EOF:
                 return
-            # else FILE frame drained, continue
         else:
             return
 
@@ -212,6 +205,7 @@ def _handle_exec(rid: int, req: dict) -> None:
             env=env,
             start_new_session=True,
             preexec_fn=_pdeathsig_preexec,
+            close_fds=True,
         )
     except FileNotFoundError as e:
         _write_frame(KIND_CTRL, rid, json.dumps({"exit": 127, "signal": None, "timed_out": False, "duration_ms": 0, "stdout_bytes": 0, "stderr_bytes": 0, "stdout_sha256": hashlib.sha256(b"").hexdigest(), "stderr": str(e)}).encode())
@@ -399,6 +393,13 @@ def _handle_file_put(rid: int, req: dict) -> None:
         _error(rid, "BAD_REQUEST", "size required for file_put")
         _drain_stray_file_frames(rid)
         return
+    # R2-5 fix: size must be int, not crash
+    try:
+        size = int(size)
+    except Exception:
+        _error(rid, "BAD_REQUEST", f"size must be integer, got {size!r}")
+        _drain_stray_file_frames(rid)
+        return
     # R3-1: resolve path, guard-check RESOLVED, only then mkdir — zero side effects before authz
     resolved = _resolve_for_guard(path)
     prot = _is_protected(resolved)
@@ -533,7 +534,10 @@ def main() -> None:
     _write_frame(KIND_CTRL, 0, json.dumps({"hello": hello}).encode())
 
     while True:
-        frm = _read_frame()
+        if _pending_frames:
+            frm = _pending_frames.pop(0)
+        else:
+            frm = _read_frame()
         if frm is None:
             with _lock:
                 for pgid in list(_live_pgroups):
@@ -556,18 +560,13 @@ def main() -> None:
             _error(rid, "BAD_REQUEST", "request must be JSON object")
             continue
 
-        # hello dispatch — must not swallow session_id-bearing non-hello requests
-        is_hello = req.get("verb") == "hello" or "hello" in req
-        # Only treat session_id as hello if verb is hello/missing or explicitly hello
-        if is_hello or (req.get("verb") == "hello"):
+        # hello dispatch — only verb==hello is hello, not any request carrying a "hello" key
+        verb = req.get("verb") or req.get("v") or ""
+        if verb == "hello":
             _write_frame(KIND_CTRL, rid, json.dumps({"hello": hello, "ok": True}).encode())
             continue
-        # session_id without hello verb is not a hello — fall through to verb dispatch
-        # (prevents F: session_id dispatch swallow)
-
-        verb = req.get("verb") or req.get("v") or ""
-        # Also handle hello sent as {"hello": {...}} without verb
-        if not verb and "hello" in req:
+        # Also handle hello sent as {"hello": {...}} without verb (legacy)
+        if not verb and "hello" in req and len(req) == 1:
             _write_frame(KIND_CTRL, rid, json.dumps({"hello": hello, "ok": True}).encode())
             continue
 

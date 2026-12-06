@@ -1,0 +1,5 @@
+name: remoteexec
+version: 1.0.0
+description: "Remote execution via typed executor (K3 Subsystem) — remote_exec / remote_file / remote_ctx / remote_shell"
+author: "software-co"
+provides_tools: true

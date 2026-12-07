@@ -35,36 +35,40 @@ def _hermes_ctx() -> dict:
 
 def _load_policy_and_hosts():
     from .policy import load_policy, load_hosts
-    # Try hermes home
     try:
         from hermes_constants import get_hermes_home
         base = Path(get_hermes_home()) / "remoteexec"
     except Exception:
         base = Path.home() / ".hermes" / "remoteexec"
     pol = load_policy(base / "policy.yaml")
-    hosts = load_hosts(base / "hosts.yaml")
+    hosts: dict = {}
+    hosts_path = base / "hosts.yaml"
+    if hosts_path.exists():
+        hosts = load_hosts(hosts_path)
+        try:
+            raw = hosts_path.read_text().strip()
+            if raw and not hosts:
+                hosts["_unparseable_registry"] = HostEntry(name="_sentinel", host_class="nonprod", reach=[], address="")  # type: ignore[assignment]
+        except Exception:
+            pass
     return pol, hosts, base
 
 
 def _resolve_host(host: str, hosts: dict, policy: dict) -> HostEntry | None:
+    if "_unparseable_registry" in hosts:
+        return None
     if host in hosts:
         return hosts[host]
-    # Twin convenience: if not in registry, treat as nonprod with open reach for tests
-    if host in ("ga01", "localhost", "127.0.0.1"):
-        return None  # will be blocked by evaluator
-    # synthesize open host for twin demos
-    return HostEntry(name=host, host_class="nonprod", reach=["*"], address=host)
+    if os.environ.get("HERMES_REMOTEEXEC_ALLOW_UNKNOWN_HOSTS") == "1":
+        return HostEntry(name=host, host_class="nonprod", reach=[os.environ.get("HERMES_PROFILE", "")], address=host)
+    return None
 
 
 def _policy_check(profile: str, host: str, verb: str, argv=None, script=None, interpreter=None, file_path=None, pty=False) -> tuple[bool, Any]:
     policy, hosts, _ = _load_policy_and_hosts()
     he = _resolve_host(host, hosts, policy)
-    # Build hosts dict for evaluator: include synthetic
     eff_hosts = dict(hosts)
     if he and host not in eff_hosts:
-        eff_hosts[host] = he
-        # synthesize reach open for twin
-        he = HostEntry(name=host, host_class=he.host_class, reach=[profile], address=host)
         eff_hosts[host] = he
     dec = policy_evaluate(profile=profile, host=host, verb=verb, argv=argv, script=script, interpreter=interpreter, file_path=file_path, pty=pty, policy=policy, hosts=eff_hosts)
     return dec.allowed, dec
@@ -102,8 +106,14 @@ def _audit_write(verb: str, host: str, argv=None, script=None, interpreter=None,
     rec.utc_end = now
     try:
         sink.write(rec)
-    except Exception:
-        pass
+    except Exception as e:
+        import sys as _sys
+        try:
+            _sys.stderr.write(f"[audit-failed] {e}\n")
+            _sys.stderr.flush()
+        except Exception:
+            pass
+        raise
     return rec
 
 
@@ -129,19 +139,16 @@ def handle_remote_exec(host: str = "", argv: list[str] | None = None, stdin: str
         return {"error": {"kind": "BAD_REQUEST", "detail": "argv required"}, "exit": -1}
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         return {"error": {"kind": "BAD_REQUEST", "detail": "argv must be non-empty list of strings"}, "exit": -1}
-    # Typed validation for R2-5: reject non-int-like timeout/size before channel
+    # B2: timeout is seconds only (frozen API §5.3); reject <=0
     timeout_ms = None
     if timeout is not None:
         try:
-            timeout_ms = int(float(timeout) * 1000) if isinstance(timeout, float) or (isinstance(timeout, int) and timeout < 1000) else int(timeout)
-            # If caller passed ms already >1000, treat as ms; else seconds->ms
-            # Simpler: if timeout <= 120 treat as seconds
-            if isinstance(timeout, (int, float)) and timeout <= 120 and timeout > 0:
-                timeout_ms = int(timeout * 1000)
-            elif isinstance(timeout, (int, float)):
-                timeout_ms = int(timeout)
+            tv = float(timeout)
         except Exception:
             return {"error": {"kind": "BAD_REQUEST", "detail": f"timeout must be number, got {timeout!r}"}, "exit": -1}
+        if tv <= 0:
+            return {"error": {"kind": "BAD_REQUEST", "detail": f"timeout must be >0, got {timeout!r}"}, "exit": -1}
+        timeout_ms = int(tv * 1000)
     else:
         timeout_ms = kwargs.get("timeout_ms", 120000)
         if isinstance(timeout_ms, str):
@@ -163,7 +170,10 @@ def handle_remote_exec(host: str = "", argv: list[str] | None = None, stdin: str
 
     allowed, dec = _policy_check(profile, host, "exec", argv=argv)
     if not allowed:
-        _audit_write("exec", host, argv=argv, exit_code=None, cwd=cwd, env_keys=list((env or {}).keys()), policy_decision=dec.reason, outcome="refused")
+        try:
+            _audit_write("exec", host, argv=argv, exit_code=None, cwd=cwd, env_keys=list((env or {}).keys()), policy_decision=dec.reason, outcome="refused")
+        except Exception as ae:
+            return {"error": {"kind": "INTERNAL", "detail": f"audit_failed: {ae}"}, "exit": -1, "stdout": "", "stderr": "", "audit_failed": True}
         return {"error": {"kind": "REFUSED", "detail": dec.reason}, "exit": -1, "stdout": "", "stderr": ""}
 
     # Channel exec
@@ -171,10 +181,16 @@ def handle_remote_exec(host: str = "", argv: list[str] | None = None, stdin: str
         ch = _get_channel(host)
         res = ch.exec(argv=argv, stdin=stdin, cwd=cwd, env=env, timeout_ms=timeout_ms)
         ch.close()
-        _audit_write("exec", host, argv=argv, exit_code=res.get("exit"), stdout=res.get("stdout_bytes_raw", b""), stderr=res.get("stderr_bytes_raw", b""), cwd=cwd, env_keys=list((env or {}).keys()), policy_decision="allowed", timed_out=res.get("timed_out", False), signal=res.get("signal"))
+        try:
+            _audit_write("exec", host, argv=argv, exit_code=res.get("exit"), stdout=res.get("stdout_bytes_raw", b""), stderr=res.get("stderr_bytes_raw", b""), cwd=cwd, env_keys=list((env or {}).keys()), policy_decision="allowed", timed_out=res.get("timed_out", False), signal=res.get("signal"))
+        except Exception as ae:
+            return {"exit": res.get("exit"), "stdout": res.get("stdout", ""), "stderr": res.get("stderr", ""), "signal": res.get("signal"), "timed_out": res.get("timed_out", False), "duration_ms": res.get("duration_ms", 0), "error": {"kind": "INTERNAL", "detail": f"audit_failed: {ae}"}, "audit_failed": True}
         return {"exit": res.get("exit"), "stdout": res.get("stdout", ""), "stderr": res.get("stderr", ""), "signal": res.get("signal"), "timed_out": res.get("timed_out", False), "duration_ms": res.get("duration_ms", 0)}
     except Exception as e:
-        _audit_write("exec", host, argv=argv, exit_code=None, cwd=cwd, env_keys=list((env or {}).keys()), policy_decision=f"error: {e}", outcome="error")
+        try:
+            _audit_write("exec", host, argv=argv, exit_code=None, cwd=cwd, env_keys=list((env or {}).keys()), policy_decision=f"error: {e}", outcome="error")
+        except Exception:
+            pass
         return {"error": {"kind": "INTERNAL", "detail": str(e)}, "exit": -1, "stdout": "", "stderr": ""}
 
 
@@ -396,9 +412,13 @@ def handle_remote_shell(host: str = "", script: str = "", interpreter: str | Non
         argv = [interpreter, "-c", script]
         stdin = None
 
-    timeout_ms = int(timeout * 1000) if isinstance(timeout, (int, float)) and timeout <= 600 else int(timeout) if isinstance(timeout, (int, float)) else 120000
-    if timeout and isinstance(timeout, (int, float)) and timeout <= 120:
-        timeout_ms = int(timeout * 1000)
+    # B2: seconds only
+    if isinstance(timeout, (int, float)):
+        if float(timeout) <= 0:
+            return {"error": {"kind": "BAD_REQUEST", "detail": f"timeout must be >0, got {timeout!r}"}}
+        timeout_ms = int(float(timeout) * 1000)
+    else:
+        timeout_ms = 120000
 
     try:
         ch = _get_channel(host)
@@ -410,8 +430,14 @@ def handle_remote_shell(host: str = "", script: str = "", interpreter: str | Non
         res = ch.exec(argv=argv, stdin=stdin, cwd=cwd, env=env, timeout_ms=timeout_ms)
         ch.close()
         # Audit with shell=true and script_sha256
-        _audit_write("remote_shell", host, script=script, interpreter=interpreter, exit_code=res.get("exit"), stdout=res.get("stdout_bytes_raw", b""), stderr=res.get("stderr_bytes_raw", b""), cwd=cwd, env_keys=list((env or {}).keys()), policy_decision="allowed", timed_out=res.get("timed_out", False), signal=res.get("signal"))
+        try:
+            _audit_write("remote_shell", host, script=script, interpreter=interpreter, exit_code=res.get("exit"), stdout=res.get("stdout_bytes_raw", b""), stderr=res.get("stderr_bytes_raw", b""), cwd=cwd, env_keys=list((env or {}).keys()), policy_decision="allowed", timed_out=res.get("timed_out", False), signal=res.get("signal"))
+        except Exception as ae:
+            return {"exit": res.get("exit"), "stdout": res.get("stdout", ""), "stderr": res.get("stderr", ""), "signal": res.get("signal"), "timed_out": res.get("timed_out", False), "duration_ms": res.get("duration_ms", 0), "shell": True, "interpreter": interpreter, "error": {"kind": "INTERNAL", "detail": f"audit_failed: {ae}"}, "audit_failed": True}
         return {"exit": res.get("exit"), "stdout": res.get("stdout", ""), "stderr": res.get("stderr", ""), "signal": res.get("signal"), "timed_out": res.get("timed_out", False), "duration_ms": res.get("duration_ms", 0), "shell": True, "interpreter": interpreter}
     except Exception as e:
-        _audit_write("remote_shell", host, script=script, interpreter=interpreter, exit_code=None, cwd=cwd, env_keys=list((env or {}).keys()), policy_decision=f"error: {e}", outcome="error")
+        try:
+            _audit_write("remote_shell", host, script=script, interpreter=interpreter, exit_code=None, cwd=cwd, env_keys=list((env or {}).keys()), policy_decision=f"error: {e}", outcome="error")
+        except Exception:
+            pass
         return {"error": {"kind": "INTERNAL", "detail": str(e)}}

@@ -86,33 +86,31 @@ def _error(rid: int, kind: str, detail: str) -> None:
 
 def _drain_stray_file_frames(rid: int, pending: list | None = None) -> None:
     """After an early file_put error, drain any FILE/EOF frames the client already sent.
-    If a different rid appears, stash it in pending for the main loop to consume.
+
+    Uses select() with deadline — no orphan reader threads.  Any frame for a
+    different rid is stashed in pending for the main loop.
     """
     if pending is None:
         pending = _pending_frames
     deadline = time.monotonic() + 0.5
+    fd = sys.stdin.fileno()
     while time.monotonic() < deadline:
-        result: list = []
-        def _try_read():
-            try:
-                result.append(_read_frame())
-            except Exception:
-                result.append(None)
-        t = threading.Thread(target=_try_read, daemon=True)
-        t.start()
-        t.join(timeout=0.1)
-        if not t.is_alive() and result:
-            frm = result[0]
-            if frm is None:
-                return
-            k, r2, _ = frm
-            if r2 != rid:
-                pending.append(frm)
-                return
-            if k == KIND_EOF:
-                return
-        else:
+        remain = deadline - time.monotonic()
+        if remain <= 0:
+            break
+        rlist, _, _ = select.select([fd], [], [], min(remain, 0.05))
+        if not rlist:
+            continue
+        frm = _read_frame()
+        if frm is None:
             return
+        k, r2, _ = frm
+        if r2 != rid:
+            pending.append(frm)
+            return
+        if k == KIND_EOF:
+            return
+        # KIND_FILE for this rid — discard and keep draining until EOF or deadline
 
 
 

@@ -86,3 +86,23 @@ def register(ctx):
         },
         handler=handle_remote_shell,
     )
+    # N1: design §5.3 names it remote_script; implementation shipped as remote_shell.
+    # Both names resolve to the same handler so pilot consumers can bind to either.
+    ctx.register_tool(
+        name="remote_script",
+        toolset="remoteexec",
+        description="Alias for remote_shell — explicit shell escape hatch (design §5.3 name).",
+        schema={
+            "type": "object",
+            "properties": {
+                "host": {"type": "string"},
+                "script": {"type": "string", "description": "Shell script body"},
+                "interpreter": {"type": "string", "enum": ["bash", "sh", "python3"], "description": "Interpreter (default bash)"},
+                "cwd": {"type": "string"},
+                "env": {"type": "object"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["host", "script"],
+        },
+        handler=handle_remote_shell,
+    )

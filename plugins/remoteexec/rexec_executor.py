@@ -45,6 +45,7 @@ KIND_FD3 = 0x07
 _live_pgroups: set[int] = set()
 _lock = threading.Lock()
 _pending_frames: list = []  # buffered frames for per-rid state machine (R2-3 fix)
+_recent_failed_rids: dict[int, float] = {}  # rid -> expiry monotonic (stray FILE/EOF window)
 
 
 def _write_frame(kind: int, rid: int, payload: bytes) -> None:
@@ -111,6 +112,9 @@ def _drain_stray_file_frames(rid: int, pending: list | None = None) -> None:
         if k == KIND_EOF:
             return
         # KIND_FILE for this rid — discard and keep draining until EOF or deadline
+    # Record window so late-arriving stray frames for this rid are silently discarded in main loop
+    with _lock:
+        _recent_failed_rids[rid] = time.monotonic() + 2.0
 
 
 
@@ -546,6 +550,18 @@ def main() -> None:
             sys.exit(0)
         kind, rid, payload = frm
         if kind != KIND_CTRL:
+            # Discard stray FILE/EOF that arrived after drain window for a recently-failed rid
+            with _lock:
+                exp = _recent_failed_rids.get(rid, 0)
+                if exp and time.monotonic() < exp:
+                    if exp and kind in (KIND_FILE, KIND_EOF):
+                        # last stray for this rid is EOF — clear window early
+                        if kind == KIND_EOF:
+                            _recent_failed_rids.pop(rid, None)
+                        continue
+                    # also discard if expired
+                elif exp and time.monotonic() >= exp:
+                    _recent_failed_rids.pop(rid, None)
             _error(rid, "BAD_REQUEST", f"unexpected kind {kind} outside file transfer")
             continue
         try:

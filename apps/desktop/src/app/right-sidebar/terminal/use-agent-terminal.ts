@@ -69,7 +69,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       allowTransparency: false,
       convertEol: true,
       cursorBlink: false,
-      disableStdin: true,
+      disableStdin: false,
       fontFamily: latestFontFamilyRef.current,
       fontSize: 11,
       fontWeight: 'normal',
@@ -87,6 +87,16 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
     term.loadAddon(new Unicode11Addon())
     term.loadAddon(terminalWebLinksAddon())
     term.unicode.activeVersion = '11'
+
+    // Keystrokes go to the process stdin through the webapp input route, so this
+    // mirror can answer prompts (device-flow codes, TUIs, confirms) in place.
+    const inputDisposable = term.onData((data: string) => {
+      void fetch('/api/agent-terminal/input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proc_id: procId, data })
+      }).catch(() => {})
+    })
 
     // Read-only mirror, but the output is exactly what people want to copy.
     // No paste path: this terminal has no PTY to paste into.
@@ -230,6 +240,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       unregisterReader()
       unregisterWebglRefresh()
       selectionDisposable.dispose()
+      inputDisposable.dispose()
       contextMenuDisposable()
       observer?.disconnect()
       fitRef.current = null

@@ -140,6 +140,27 @@ def _peer_is_server_user(request: Request) -> bool:
     return _loopback_peer_uid((client.host, client.port), (server[0], server[1])) == os.getuid()  # windows-footgun: ok — Linux-only branch
 
 
+@router.post("/api/agent-terminal/input")
+async def agent_terminal_input(request: Request):
+    """Forward webapp agent-terminal keystrokes to a background process stdin.
+
+    The right-sidebar mirror of an agent background process was write-only; this
+    route lets the tab answer prompts. `newline: true` appends Enter (submit).
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "json body required")
+    proc_id = str(body.get("proc_id") or "")
+    data = str(body.get("data") or "")
+    if not proc_id:
+        raise HTTPException(400, "proc_id required")
+    from terminal_backends.process_registry import process_registry
+    res = (process_registry.submit_stdin(proc_id, data) if body.get("newline")
+           else process_registry.write_stdin(proc_id, data))
+    return JSONResponse(res)
+
+
 @router.post("/api/webapp/window-ticket")
 async def issue_window_ticket(request: Request):
     from hermes_cli.web_server import _require_token

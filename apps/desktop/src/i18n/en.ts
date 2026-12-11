@@ -4513,9 +4513,9 @@ export const en: Translations = {
   },
 
   rightSidebar: {
-    terminalReadOnly: 'Read-only output',
+    terminalReadOnly: 'Live output · input on',
     terminalReadOnlyHelp:
-      'To answer prompts, stop the background command and run it in a new terminal. The new terminal opens a separate shell; it does not connect to this process.',
+      'Keystrokes in this tab go to the process stdin — answer prompts here. “Open new terminal” still opens a separate shell.',
     terminalOpenInteractive: 'Open new terminal',
     aria: 'Right sidebar',
     panelsAria: 'Right sidebar panels',
